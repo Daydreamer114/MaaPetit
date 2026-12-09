@@ -22,7 +22,7 @@ python scripts/release.py check
 
 ### 2. Python Unit Test Suite (`unittest`)
 
-Install `numpy` and `opencv-python` (or `opencv-python-headless`, or use an assembled `.build/runtime-*/python/python.exe`) and run the standard-library test runner:
+Install `numpy`, `opencv-python` (or `opencv-python-headless`), and `scipy`, or use an assembled `.build/runtime-*/python/python.exe`, then run the standard-library test runner:
 
 ```powershell
 python -m unittest discover -s tests -p "test_*.py" -v
@@ -33,7 +33,7 @@ Key test modules under `tests/`:
 - `test_docs_and_mcp.py`: checks `docs/nav.json` schema, 1:1 `docs/zh-cn/` and `docs/en-us/` file parity, all relative Markdown links/images and GitHub-slug `#anchor` targets, UTF-8 without BOM, absence of raw HTML block tags in `docs/{zh-cn,en-us}/**`, and `ai/mcp_server.py` `read_manual` multi-file and single-file fallback paths.
 - `test_i18n_integrity.py`: checks translation key parity across `interface.json`, `tasks/*.json`, `options/*.json`, and `resource/i18n/*.json`.
 - `test_coastal_ai.py`, `test_fishing_and_gold.py`, `test_fishing_hardening.py`, `test_fishing_pr_nav_enhancements.py`, `test_fishing_stats.py`: tests `ort_ctypes` v2 session safety, golden-rim targeting, `M`-map coastal return, smooth 180-degree turns, and radiant catch dialogue parsing.
-- `test_cooking_vision.py`, `test_safe_eat_precheck.py`, `test_eat_and_popups.py`, `test_pickup_filter.py`, `test_resident_assist.py`, `test_rhythm_vision.py`: tests purple/gold ingredient protection, unobstructed `Z` food precheck, pickup filters, and Resident Assist vision logic.
+- `test_cooking_vision.py`, `test_safe_eat_precheck.py`, `test_eat_and_popups.py`, `test_pickup_filter.py`, `test_resident_assist.py`, `test_rhythm_vision.py`, `test_rhythm_audio.py`, `test_rhythm_audio_capture.py`: tests purple/gold ingredient protection, unobstructed `Z` food precheck, pickup filters, Resident Assist vision logic, audio templates/HPSS/chart assembly, and loopback format conversion plus streaming resampling.
 - `test_display_profiles.py`, `test_hdr_controller_compat.py`, `test_config_and_window.py`, `test_daily_clock.py`, `test_release_cache.py`, `test_telemetry.py`: tests `16:9` / `16:10` viewport normalization, `custom+hwnd` HDR compatibility, release client cache validation, and telemetry redaction.
 
 ### 3. Frontend & Rust Client Checks

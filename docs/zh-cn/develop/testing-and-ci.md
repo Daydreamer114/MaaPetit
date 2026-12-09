@@ -32,9 +32,9 @@ python -m unittest discover -s tests -p "test_*.py" -v
 python -m unittest tests/test_docs_and_mcp.py -v
 ```
 
-如果本机 Python 尚未安装视觉测试依赖，可按与 CI 一致的方式从 `requirements.txt` 安装锁定版本的 `numpy` 与 `opencv-python`（无桌面环境可替换为 `opencv-python-headless`）。`tests/` 目录覆盖以下核心领域：
+如果本机 Python 尚未安装测试依赖，可按与 CI 一致的方式从 `requirements.txt` 安装锁定版本的 `numpy`、`opencv-python` 与 `scipy`（无桌面环境可把 `opencv-python` 替换为 `opencv-python-headless`）。`tests/` 目录覆盖以下核心领域：
 
-- **视觉、钓鱼与寻路**：`test_coastal_ai.py`（`ort_ctypes` 探测与空指针防护）、`test_fishing_and_gold.py`、`test_fishing_hardening.py`、`test_fishing_pr_nav_enhancements.py`（`M` 图定位返海与平滑掉头）、`test_fishing_stats.py`、`test_cooking_vision.py`、`test_rhythm_vision.py`、`test_eat_and_popups.py`、`test_safe_eat_precheck.py`。
+- **视觉、节奏音频、钓鱼与寻路**：`test_coastal_ai.py`（`ort_ctypes` 探测与空指针防护）、`test_fishing_and_gold.py`、`test_fishing_hardening.py`、`test_fishing_pr_nav_enhancements.py`（`M` 图定位返海与平滑掉头）、`test_fishing_stats.py`、`test_cooking_vision.py`、`test_rhythm_vision.py`、`test_rhythm_audio.py`（音频模板、HPSS 与谱面组装）、`test_rhythm_audio_capture.py`（回环格式转换与流式重采样）、`test_eat_and_popups.py`、`test_safe_eat_precheck.py`。
 - **前后台控制、画面与 HDR 兼容**：`test_config_and_window.py`、`test_display_profiles.py`（16:9 与 16:10 视口）、`test_hdr_controller_compat.py`、`test_resident_assist.py`、`test_pickup_filter.py`、`test_daily_clock.py`。
 - **多语言、文档导航与发布链路**：`test_i18n_integrity.py`、`test_docs_and_mcp.py`、`test_release_cache.py`、`test_telemetry.py`。
 
