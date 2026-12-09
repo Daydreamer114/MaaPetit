@@ -507,7 +507,8 @@ class RhythmAudioRuntime:
             self._feed_thread.join(timeout=2.0)
             self._feed_thread = None
 
-    def round_notes(self, expected_listen: float, tol: float = 1.5) -> tuple[float, list[Note]]:
+    def round_notes(self, expected_listen: float, tol: float = 1.5,
+                    bar: float | None = None) -> tuple[float, list[Note]]:
         """Notes of the round whose whoosh best matches the visual LISTEN start.
 
         Returns ``(whoosh_time, notes)``; ``([], 0.0)`` means the audio did not cover
@@ -524,11 +525,15 @@ class RhythmAudioRuntime:
         whoosh = whooshes[-1]
         if abs(whoosh - expected_listen) > tol:
             return 0.0, []
-        return whoosh, self.notes_for_whoosh(whoosh)
+        return whoosh, self.notes_for_whoosh(whoosh, bar=bar)
 
-    def notes_for_whoosh(self, whoosh: float) -> list[Note]:
-        """Notes belonging to ``whoosh``'s LISTEN bar (pinned for the whole PLAY bar)."""
-        bar = float(self.detector.bar)
+    def notes_for_whoosh(self, whoosh: float, bar: float | None = None) -> list[Note]:
+        """Notes belonging to ``whoosh``'s LISTEN bar.
+
+        ``bar`` should be the visually measured LISTEN duration for the current round;
+        it is more reliable than the detector's estimate on the first round of a song.
+        """
+        bar = float(self.detector.bar) if bar is None else float(bar)
         return [n for n in list(self.detector.notes) if whoosh - 0.02 <= n.t < whoosh + bar - 0.02]
 
     # --------------------------------------------------------------- feeder

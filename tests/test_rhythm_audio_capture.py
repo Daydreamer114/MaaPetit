@@ -71,5 +71,19 @@ class TestConversion(unittest.TestCase):
         self.assertAlmostEqual(peak, 1000.0, delta=5.0)
 
 
+class TestRuntimeRoundNotes(unittest.TestCase):
+    def test_round_notes_uses_explicit_bar(self) -> None:
+        rt = cap.RhythmAudioRuntime(bar=2.0)
+        rt.detector.notes = [cap.Note(10.0, "A", 0.9), cap.Note(12.5, "W", 0.9)]
+        rt.detector.whooshes = [10.0]
+
+        whoosh, notes = rt.round_notes(10.0, bar=3.0)
+        self.assertEqual(whoosh, 10.0)
+        self.assertEqual([n.key for n in notes], ["A", "W"])
+
+        _, notes = rt.round_notes(10.0, bar=2.0)
+        self.assertEqual([n.key for n in notes], ["A"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -692,6 +692,7 @@ def run_rhythm_session(
     next_note_idx = 0
     note_source = "视觉"
     round_whoosh: float | None = None
+    round_bar: float | None = None
 
     rounds = 0
     notes_played = 0
@@ -709,9 +710,9 @@ def run_rhythm_session(
         try:
             if round_whoosh is not None:
                 whoosh_t = round_whoosh
-                det_notes = audio.notes_for_whoosh(round_whoosh)
+                det_notes = audio.notes_for_whoosh(round_whoosh, bar=round_bar)
             else:
-                whoosh_t, det_notes = audio.round_notes(t_listen)
+                whoosh_t, det_notes = audio.round_notes(t_listen, bar=round_bar)
         except Exception:
             return
         if not det_notes:
@@ -779,7 +780,7 @@ def run_rhythm_session(
             return bool(adapter.click_window_key(vk, sleep_fn, seconds=RHYTHM_KEY_HOLD_SEC))
         return False
 
-    if phase == "LISTEN" and initial_frame is not None:
+    if not audio_active and phase == "LISTEN" and initial_frame is not None:
         _record_host(initial_frame, now)
 
     # After the final PLAY bar finishes, banners disappear for ~25s during celebration;
@@ -866,6 +867,8 @@ def run_rhythm_session(
                     crop_history.clear()
                     pending_notes = []
                     next_note_idx = 0
+                    round_whoosh = None
+                    round_bar = None
                 elif fast_phase == "PLAY":
                     prev_phase = phase
                     phase = "PLAY"
@@ -880,11 +883,13 @@ def run_rhythm_session(
                         audio_chart: list[RhythmNote] = []
                         note_source = "视觉"
                         round_whoosh = None
+                        round_bar = None
                         if audio_active:
                             try:
-                                whoosh_t, det_notes = audio.round_notes(t_listen)
-                                if det_notes:
+                                whoosh_t, det_notes = audio.round_notes(t_listen, bar=bar_dur)
+                                if whoosh_t:
                                     round_whoosh = whoosh_t
+                                    round_bar = bar_dur
                                     shift = audio_bias - replay_bias
                                     audio_chart = [
                                         RhythmNote(
@@ -896,7 +901,10 @@ def run_rhythm_session(
                                     ]
                             except Exception:
                                 audio_chart = []
-                        if audio_chart:
+                        if audio_active:
+                            # Audio mode is exclusive: do not parse host poses or fall
+                            # back to the vision chart. Late notes can still be
+                            # appended while PLAY runs.
                             pending_notes = audio_chart
                             note_source = "音频"
                         else:
@@ -911,10 +919,16 @@ def run_rhythm_session(
                                 for n in pending_notes
                             )
                             detail_suffix = f" [{offs}]" if offs else ""
-                            log_fn(
-                                f"节奏挑战第 {rounds} 轮：{note_source}识别到 {seq}"
-                                f"（小节 {bar_dur:.2f}s，{eff_fps:.0f}fps{detail_suffix}）。"
-                            )
+                            if audio_active:
+                                log_fn(
+                                    f"节奏挑战第 {rounds} 轮：音频识别到 {seq}"
+                                    f"（小节 {bar_dur:.2f}s{detail_suffix}）。"
+                                )
+                            else:
+                                log_fn(
+                                    f"节奏挑战第 {rounds} 轮：视觉识别到 {seq}"
+                                    f"（小节 {bar_dur:.2f}s，{eff_fps:.0f}fps{detail_suffix}）。"
+                                )
                     else:
                         pending_notes = []
                         next_note_idx = 0
@@ -929,10 +943,11 @@ def run_rhythm_session(
                     outcome="completed",
                 ))
 
-        # CRITICAL: keep recording host poses throughout the ENTIRE LISTEN bar — even after
-        # the white banner fades out mid-bar — right up until the PLAY bar begins!
+        # In audio mode the chart comes exclusively from the detected sounds, so host
+        # pose recording is skipped. The banner is still used as the bar clock.
         if phase == "LISTEN":
-            _record_host(frame, ts)
+            if not audio_active:
+                _record_host(frame, ts)
             # Run at full capture speed (~50-60 FPS) during LISTEN; only yield if faster than 65 FPS.
             elapsed = now_fn() - loop_start
             if not real_clock:

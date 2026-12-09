@@ -490,10 +490,10 @@ class TestRhythmSessionAudioChart(unittest.TestCase):
             def end_session(self) -> None:
                 ended.append(True)
 
-            def round_notes(self, expected_listen: float):
-                return 100.0, self.notes_for_whoosh(100.0)
+            def round_notes(self, expected_listen: float, bar: float | None = None):
+                return 100.0, self.notes_for_whoosh(100.0, bar=bar)
 
-            def notes_for_whoosh(self, whoosh: float):
+            def notes_for_whoosh(self, whoosh: float, bar: float | None = None):
                 # The last note is still being resolved after PLAY starts; the session
                 # must append it while the bar runs instead of freezing the first chart.
                 self.calls += 1
@@ -544,6 +544,90 @@ class TestRhythmSessionAudioChart(unittest.TestCase):
         self.assertAlmostEqual(downs[0][1], 101.60 + 0.40 + rv.AUDIO_REPLAY_BIAS, delta=0.03)
         self.assertAlmostEqual(downs[1][1], 101.60 + 0.60 + rv.AUDIO_REPLAY_BIAS, delta=0.03)
         self.assertTrue(ended)
+
+
+class TestRhythmSessionAudioOnly(unittest.TestCase):
+    def test_audio_mode_does_not_record_host_poses_or_fall_back_to_vision(self) -> None:
+        clock = [100.0]
+        key_events: list[tuple[str, int, float]] = []
+
+        class FakeJob:
+            succeeded = True
+
+            def wait(self):
+                return self
+
+        class FakeController:
+            def post_key_down(self, vk: int):
+                key_events.append(("down", vk, clock[0]))
+                return FakeJob()
+
+            def post_key_up(self, vk: int):
+                key_events.append(("up", vk, clock[0]))
+                return FakeJob()
+
+        class FakeAdapter:
+            capture_requires_foreground = False
+
+            def window_alive(self) -> bool:
+                return True
+
+            def foreground(self) -> bool:
+                return True
+
+            def capturable(self) -> bool:
+                return True
+
+        class FakeVision:
+            def detect_banner_fast(self, frame):
+                return frame["phase"]
+
+            def extract_host_crop(self, frame):
+                raise AssertionError("audio mode must not run host pose recognition")
+
+        class FakeAudio:
+            def begin_session(self) -> bool:
+                return True
+
+            def end_session(self) -> None:
+                pass
+
+            def round_notes(self, expected_listen: float, bar: float | None = None):
+                return 100.0, []
+
+            def notes_for_whoosh(self, whoosh: float, bar: float | None = None):
+                return []
+
+        def fake_capture():
+            clock[0] += 0.016
+            if clock[0] < 101.60:
+                return {"phase": "LISTEN"}
+            if clock[0] < 103.20:
+                return {"phase": "PLAY"}
+            return {"phase": None}
+
+        def fake_sleep(sec: float) -> bool:
+            clock[0] += max(0.0, float(sec))
+            return True
+
+        res = rv.run_rhythm_session(
+            FakeAdapter(),
+            FakeController(),
+            FakeVision(),
+            capture_frame=fake_capture,
+            sleep_fn=fake_sleep,
+            is_stopped=lambda: False,
+            now_fn=lambda: clock[0],
+            initial_phase="LISTEN",
+            initial_frame={"phase": "LISTEN"},
+            initial_ts=100.0,
+            audio=FakeAudio(),
+        )
+
+        self.assertEqual(res.outcome, "completed")
+        self.assertEqual(res.rounds, 1)
+        self.assertEqual(res.notes_played, 0)
+        self.assertEqual(key_events, [])
 
 
 if __name__ == "__main__":

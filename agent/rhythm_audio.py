@@ -72,6 +72,11 @@ WHOOSH_MIN_GAP = 3.0
 COUNTDOWN_THR = 0.60
 COUNTDOWN_MIN_GAP = 0.20
 
+# Notes are gated generously, then filtered with the visual-measured bar. This keeps
+# the first round of a song from dropping late LISTEN notes when the bar estimate is
+# still the default (or left over from a previous song).
+LISTEN_GATE_SEC = 4.0
+
 RAW_ACCEPT = {"A": 0.55, "W": 0.45, "D": 0.55}
 RAW_FLOOR = 0.40
 HPSS_THR = {"A": 0.55, "W": 0.50, "D": 0.55}
@@ -228,6 +233,7 @@ class RhythmAudioDetector:
     ) -> None:
         self.template_dir = Path(template_dir)
         self.bar = float(bar)
+        self._default_bar = float(bar)
         self.hpss = hpss
         self.t48 = {k: _load_template(self.template_dir / f"{k.lower()}.npy") for k in KEYS}
         self.whoosh = _load_template(self.template_dir / "whoosh.npy")
@@ -247,6 +253,7 @@ class RhythmAudioDetector:
 
     # ------------------------------------------------------------------ state
     def reset(self) -> None:
+        self.bar = self._default_bar
         self._zi = np.zeros((self._sos48.shape[0], 2))
         self._buf: deque[float] = deque(maxlen=TEMPLATE_LEN + HOP)
         self._ring: deque[tuple[float, np.ndarray]] = deque()
@@ -334,7 +341,7 @@ class RhythmAudioDetector:
         return out
 
     def _in_listen(self, t: float) -> bool:
-        return self.listen_start is not None and self.listen_start <= t < self.listen_start + self.bar
+        return self.listen_start is not None and self.listen_start <= t < self.listen_start + LISTEN_GATE_SEC
 
     def _emit(self, t_ref: float, key: str, score: float, source: str) -> list[Note]:
         t = t_ref + KEY_TIME_OFFSET[key]

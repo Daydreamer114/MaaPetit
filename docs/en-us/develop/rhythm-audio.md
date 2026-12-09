@@ -1,12 +1,12 @@
 # Rhythm Challenge Audio Recognition
 
-MaaPetit's auto rhythm challenge uses the game's audio to read the host's demonstration, instead of relying only on screen poses. The audio path builds the LISTEN-bar chart; the vision path still owns the LISTEN/PLAY phase switch, session end detection, and the per-round fallback. The switch is nested under the Auto Rhythm Challenge card in Resident Assist and is enabled by default. Turning it off restores the original vision-only behavior.
+MaaPetit's auto rhythm challenge uses the game's audio to read the host's demonstration instead of relying only on screen poses. The audio path builds the LISTEN-bar chart; with audio enabled, pose recognition and per-round vision-chart fallback are disabled, and the banner is only the LISTEN/PLAY phase clock. Turning the audio switch off restores the original vision-only behavior.
 
 ## Scope
 
 - A session starts when Resident Assist sees the rhythm challenge banner at the Ale Stage in Galactic Bazaar.
 - With audio recognition enabled, each LISTEN bar's A/W/D chart comes from template matching against the host's demonstration sounds.
-- If capture is unavailable, the audio whoosh does not cover the current bar, or no notes are detected, that round falls back to vision pose parsing.
+- If capture is unavailable or the audio whoosh does not cover the current bar, the round has no chart and does not fall back to vision pose parsing. Late notes keep being appended during PLAY. If capture initialization fails, the whole task falls back to vision.
 - PLAY only replays the chart; it does not use audio for judging.
 
 ## Modules
@@ -30,7 +30,7 @@ WASAPI default render endpoint (shared-mode loopback)
   -> begin_session() replays the last 2.6 s (pre-roll)
   -> detector thread: 300-6000 Hz band-pass -> A/W/D template NCC -> HPSS review for weak notes
   -> whoosh template marks the LISTEN bar start
-  -> at each PLAY transition, take the listen notes of the newest whoosh and convert them to offsets
+  -> at each PLAY transition, take the listen notes of the newest whoosh, filter them with the visually measured bar, and convert to offsets
   -> reuse the existing t_play + offset + replay_bias scheduler and key thread
 ```
 
@@ -81,7 +81,8 @@ The A template reference sits one sixteenth later than the real sound, so `KEY_T
 - A whoosh marks the LISTEN bar start; the PLAY bar starts at `whoosh + bar`.
 - The downbeat is `whoosh + bar / 4`, and the sixteenth grid is `bar / 16`.
 - The default `bar` is 2.181 s. After two whooshes, the detector updates it from the median interval to follow the song tempo.
-- At each PLAY transition, the newest whoosh within 1.5 s of the visual `t_listen` is used. If none qualifies, the round falls back to vision.
+- At each PLAY transition, the newest whoosh within 1.5 s of the visual `t_listen` is used, and the visually measured bar (`t_play - t_listen`) filters the listen notes.
+- `reset()` restores the detector's `bar` to its configured default; the note-emission gate is fixed at 4 s so late notes in the first round or a song change are not dropped by a stale bar.
 - A note's offset is `note.t - whoosh`, independent of the absolute capture clock because the whoosh and the notes share one sample counter.
 - Audio and vision key-down times are aligned through `AUDIO_REPLAY_BIAS`. Vision uses `-0.055 s`; audio uses `-0.0175 s`, which is the vision bias plus the roughly 37.5 ms pose-classifier lag.
 - Notes detected during PLAY are inserted by offset and never behind the already-clicked cursor.
@@ -100,7 +101,7 @@ On the task side, the `AssistRhythmAudio` option in `tasks/Exploration.json` wri
 Fallback order:
 
 1. Capture initialization fails or the default render endpoint is unavailable: log it and use vision for the whole task.
-2. A round has no usable whoosh, or the whoosh is more than 1.5 s from the visual `t_listen`: use vision pose parsing for that round.
+2. A round has no usable whoosh, or the whoosh is more than 1.5 s from the visual `t_listen`: the round has no chart and does not fall back to vision pose parsing; late notes are still appended during PLAY.
 3. Audio detects some notes: use the audio chart for that round and keep appending late notes during PLAY.
 
 ## Key Parameters
@@ -111,6 +112,7 @@ Fallback order:
 | `BAND` | 300-6000 Hz | `rhythm_audio.py` | Detection band-pass |
 | `HOP` | 960 samples (20 ms) | `rhythm_audio.py` | Streaming block size |
 | `DEFAULT_BAR` | 2.181 s | `rhythm_audio.py` | First-round bar, updated from whoosh spacing |
+| `LISTEN_GATE_SEC` | 4.0 s | `rhythm_audio.py` | Note-emission gate; the final chart is filtered by the measured bar |
 | `WHOOSH_MIN_GAP` | 3.0 s | `rhythm_audio.py` | Minimum gap between whooshes |
 | `PREROLL_SEC` | 2.6 s | `rhythm_audio_capture.py` | Buffer tail replayed at session start |
 | `RING_SEC` | 6.0 s | `rhythm_audio_capture.py` | Capture ring length |
@@ -155,21 +157,22 @@ Only the L row is drawn: PLAY-phase audio is noisy in multiplayer or with interf
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-There are 30 tests:
+There are 33 tests:
 
-- `test_rhythm_audio.py`: 11 tests for templates, resampling, HPSS, NCC, round strings, and song splitting.
-- `test_rhythm_audio_capture.py`: 5 tests for format parsing, PCM/float conversion, and 44.1 kHz streaming resampling.
-- `test_rhythm_vision.py`: 14 tests for vision parsing, scheduling, audio chart replacement, and late-note appending.
+- `test_rhythm_audio.py`: 12 tests for templates, resampling, HPSS, NCC, round strings, song splitting, and bar reset.
+- `test_rhythm_audio_capture.py`: 6 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, and measured-bar filtering.
+- `test_rhythm_vision.py`: 15 tests for vision parsing, scheduling, audio chart replacement, late-note appending, and audio-only mode.
 
 Offline verification used a 59 s hard-difficulty recording: all 13 of 13 rounds and 47 notes matched the hand-checked chart. The streaming path was checked by playing `whoosh.npy` and `a.npy` through the system output and detecting one whoosh and one A with a raw score of 0.67.
 
 ## Limitations and Troubleshooting
 
-- Capture uses the Windows default render endpoint. If the game outputs to a non-default device, audio may be silent or come from another device and the round falls back to vision.
+- Capture uses the Windows default render endpoint. If the game outputs to a non-default device, audio may be silent or come from another device; if capture initialization fails, the whole task falls back to vision.
 - `AUDIO_REPLAY_BIAS` aligns the two paths initially; tune it after several in-game runs if judging shows a consistent offset.
 - The A offset of -136.3 ms was calibrated on the current sound set and one hard song. Rebuild templates and re-check it after a game sound update.
 - Templates follow the current game version. See `resource/audio/rhythm/README.md` for rebuilding.
-- The first round uses the 2.181 s default bar. Notes are still offset from the whoosh, so the absolute default does not affect their timing.
+- The first round uses the 2.181 s default bar; its chart is filtered by the visually measured bar, so the default does not drop late notes.
+- In audio mode the chart comes entirely from audio and the banner is only the phase clock. Turning the audio switch off uses the original vision path.
 - If the log reports unavailable capture or a vision fallback, check the default output device, whether the game is muted, and whether the MXU audio switch is on.
 
 ## Source Index
