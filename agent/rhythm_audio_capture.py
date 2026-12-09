@@ -90,6 +90,11 @@ _POLL_SEC = 0.002
 PREROLL_SEC = 2.6
 RING_SEC = 6.0
 COUNTDOWN_WINDOW_SEC = 6.0
+# The synthetic banner keeps running on the beat clock when whoosh detection drops
+# out (music masking); only a long stretch without any detected note ends it. The
+# in-song gap between the last note of one LISTEN bar and the first note of the
+# next can reach ~2.1 bars, so leave a full bar of headroom.
+PHASE_END_SILENCE_BARS = 3.0
 
 
 class GUID(ctypes.Structure):
@@ -478,6 +483,7 @@ class RhythmAudioRuntime:
         self.beat_zero: float | None = None
         self.initial_ts: float | None = None
         self._clock_offset: float | None = None
+        self._phase_origin: float | None = None
 
     # ---------------------------------------------------------------- public
     @property
@@ -510,6 +516,7 @@ class RhythmAudioRuntime:
         self.beat_period = None
         self.beat_zero = None
         self._clock_offset = None
+        self._phase_origin = None
         count_blocks, _ = self.capture.blocks_since(time.monotonic() - COUNTDOWN_WINDOW_SEC)
         if count_blocks:
             count_audio = np.concatenate([block for _, _, block in count_blocks])
@@ -635,31 +642,35 @@ class RhythmAudioRuntime:
     def banner_frame(self, now: float) -> dict | None:
         """Synthetic banner phase for the audio-only session (no screen capture).
 
-        The first valid whoosh is aligned to ``initial_ts`` (the entry frame time);
-        LISTEN/PLAY then follow the bar grid, so a whoosh-shaped false positive in the
-        music cannot shift the phase. Returns a tiny dict with only ``phase``.
+        The entry frame aligns to the first valid whoosh, which also calibrates the
+        audio clock used by the chart; LISTEN/PLAY then run on the session clock.
+        Later whoosh misses (the cue is often buried by the music) must not stop
+        the phase: the beat clock keeps ticking and the next PLAY transition still
+        needs to be caught. Only a long gap in detected notes (celebration/lobby)
+        ends the session.
         """
         if self.beat_period is not None:
             bar = self.beat_period * 4.0
         else:
-            bar = DEFAULT_BAR
+            bar = float(self.detector.bar) if self.detector.bar else DEFAULT_BAR
         valid = self._valid_whooshes(bar)
-        if not valid:
-            return None
         if self._clock_offset is None:
+            if not valid:
+                return None
             base = self.initial_ts if self.initial_ts is not None else now
             self._clock_offset = base - valid[0]
-        t = now - self._clock_offset
-        first = valid[0]
-        if t < first - 0.05:
+            self._phase_origin = base
+        base = self._phase_origin if self._phase_origin is not None else now
+        if now < base - 0.05:
             return None
-        index = int((t - first) // bar)
-        if index % 2 == 0:
-            phase = "LISTEN"
-        else:
-            phase = "PLAY"
-        if t > valid[-1] + 2.0 * bar + 0.1:
-            return None
+        index = int((now - base) // bar)
+        phase = "LISTEN" if index % 2 == 0 else "PLAY"
+
+        last_note = max((note.t for note in self.detector.notes), default=None)
+        if last_note is not None:
+            audio_now = now - self._clock_offset
+            if audio_now > last_note + PHASE_END_SILENCE_BARS * bar + 0.1:
+                return None
         return {"phase": phase}
 
     # --------------------------------------------------------------- feeder

@@ -31,7 +31,7 @@ WASAPI 默认渲染端点（共享模式 loopback）
   -> 检测线程：300-6000 Hz 带通 -> A/W/D 模板 NCC -> 弱音 HPSS 复核
   -> 3-2-1 beep 给出 beat_period 与 beat_zero（拍子时钟）
   -> whoosh 模板标记 LISTEN 小节起点
-  -> 外层只读一次 banner 进入；session 内不再截屏，whoosh/bar 驱动 LISTEN/PLAY
+  -> 外层只读一次 banner 进入；session 内不再截屏，拍子时钟驱动 LISTEN/PLAY（whoosh 只做初始锚点）
   -> 每个 PLAY 开始时取最新 whoosh 锚点（缺失时按上一个锚点 + 视觉 bar 外推），用实测 bar 过滤 listen 音符并吸附到拍子网格（每拍 4 格）
   -> 沿用原有 t_play + offset + replay_bias 调度与按键线程
 ```
@@ -87,7 +87,8 @@ A 模板的参考点比真实发声晚一个十六分音符，因此 `KEY_TIME_O
 - 默认 `bar = 2.181 s`；检测器在拿到两个 whoosh 后，用间隔中位数反推并更新 bar。
 - 每个 PLAY 开始时，音频模式按当前 `t_listen` 和历史 bar 窗口取 listen 音符，不依赖单轮 whoosh；视觉链路才使用最新 whoosh 锚点。
 - 过滤后的音符吸附到拍子网格（`beat_zero + k * beat_period / 4`），点击使用格点时间；没有 3-2-1 可用的中途进场才退回 `bar / 4` 的旧网格。吸附只消除检测抖动，不做全局硬时移。
-- 只有**带 listen 音符的 whoosh**才参与合成 LISTEN/PLAY 相位和结束判定；音乐里的 whoosh 形状误检不会创建空回合。谱面按当前 `t_listen` 窗口取音符，不跟着误检 whoosh 走。
+- 只有**带 listen 音符的 whoosh**才用于建立合成 LISTEN/PLAY 相位的初始锚点；音乐里的 whoosh 形状误检不会创建空回合。锚定之后相位只跟拍子时钟走，**连续漏检 whoosh 不会中断 session**（音频谱面仍按当前 `t_listen` 窗口取音符）。
+- session 结束由音频活动判定：连续 3 个小节没有检测到任何音符（庆祝/大厅）时 `banner_frame()` 返回 None，再按 4.2s 无 banner 超时退出；`banner_frame()` 返回 None 的帧同样参与该超时，不会静默空转。
 - 单个异常小节间隔（漏检导致 2–3 倍 bar）会被剔除：音频模式用 `beat_period × 4`，视觉/无倒数时用最近几小节 bar 的中位数，修正 `t_listen` 后再取谱面；异常值不进入 `bar_durations`。
 - 检测器的 `reset()` 会把 `bar` 恢复到默认值；视觉链路的 whoosh 缺失时仍按上一个锚点加 bar 外推，首轮/换曲不会因为漏检 whoosh 直接丢整轮。
 - 音符偏移为 `note.t - whoosh`，与音频采集的绝对时钟无关，whoosh 与音符共用同一个采样计数。
@@ -125,6 +126,7 @@ MXU 的「常驻辅助」弹窗里，「自动节奏挑战」卡片下方有一�
 | `WHOOSH_MIN_GAP` | 3.0 s | `rhythm_audio.py` | 两个 whoosh 的最小间隔 |
 | `PREROLL_SEC` | 2.6 s | `rhythm_audio_capture.py` | 会话开始时回放的缓冲长度 |
 | `RING_SEC` | 6.0 s | `rhythm_audio_capture.py` | 采集环形缓冲长度 |
+| `PHASE_END_SILENCE_BARS` | 3.0 | `rhythm_audio_capture.py` | 连续多少个 bar 没有音符才判定 session 结束 |
 | `_BUFFER_HNS` | 200 ms | `rhythm_audio_capture.py` | WASAPI 共享模式引擎缓冲 |
 | `DEFAULT_REPLAY_BIAS` | -0.055 s | `rhythm_vision.py` | 视觉链路按键提前量 |
 | `AUDIO_REPLAY_BIAS` | -0.0175 s | `rhythm_vision.py` | 音频链路按键提前量 |
@@ -166,11 +168,11 @@ python -m tests.rhythm_audio_debug
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-当前共 43 项测试：
+当前共 45 项测试：
 
 - `test_rhythm_audio.py`：模板、重采样、HPSS、NCC、回合字符串、曲目切分、bar 重置、3-2-1 拍子时钟与动态格数等 15 项。
-- `test_rhythm_audio_capture.py`：格式解析、PCM/浮点转换、44.1 kHz 流式重采样、实测 bar 过滤、whoosh 缺失外推、格点去重、拍子重锚与无截屏 banner 相位等 10 项。
-- `test_rhythm_vision.py`：视觉解析、调度、音频谱面替换/晚到音符补入、音频独占模式与异常小节剔除等 18 项。
+- `test_rhythm_audio_capture.py`：格式解析、PCM/浮点转换、44.1 kHz 流式重采样、实测 bar 过滤、whoosh 缺失外推、格点去重、拍子重锚、无截屏 banner 相位，以及 whoosh 连续漏检时相位不中断等 11 项。
+- `test_rhythm_vision.py`：视觉解析、调度、音频谱面替换/晚到音符补入、音频独占模式、异常小节剔除与合成帧中断退出等 19 项。
 
 离线验证使用困难局 59 s 录屏，谱面 13/13 回合、47 个音符与手工核对表逐格一致。流式链路另用系统回放 `whoosh.npy` 和 `a.npy` 验证，检测到 1 个 whoosh 和 1 个 A，原始分数 0.67。
 

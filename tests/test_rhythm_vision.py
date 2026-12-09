@@ -656,6 +656,72 @@ class TestRhythmSessionAudioOnly(unittest.TestCase):
         self.assertEqual(res.notes_played, 0)
         self.assertEqual(key_events, [])
 
+    def test_audio_mode_ends_when_synthetic_frames_stop(self) -> None:
+        clock = [100.0]
+
+        class FakeAdapter:
+            capture_requires_foreground = False
+
+            def window_alive(self) -> bool:
+                return True
+
+            def foreground(self) -> bool:
+                return True
+
+            def capturable(self) -> bool:
+                return True
+
+        class FakeController:
+            pass
+
+        class FakeVision:
+            def detect_banner_fast(self, frame):
+                return (frame or {}).get("phase")
+
+        class FakeAudio:
+            clock_offset = 0.0
+
+            def begin_session(self) -> bool:
+                return True
+
+            def end_session(self) -> None:
+                pass
+
+            def notes_for_session(self, start: float, bar: float):
+                return []
+
+            def notes_for_whoosh(self, whoosh: float, bar: float | None = None):
+                return []
+
+            def round_notes(self, expected_listen: float, round_index: int, bar: float | None = None):
+                return 0.0, []
+
+        def fake_capture():
+            clock[0] += 0.016
+            return None
+
+        def fake_sleep(sec: float) -> bool:
+            clock[0] += max(0.0, float(sec))
+            return True
+
+        res = rv.run_rhythm_session(
+            FakeAdapter(),
+            FakeController(),
+            FakeVision(),
+            capture_frame=fake_capture,
+            sleep_fn=fake_sleep,
+            is_stopped=lambda: False,
+            now_fn=lambda: clock[0],
+            initial_phase="LISTEN",
+            initial_frame=None,
+            initial_ts=100.0,
+            audio=FakeAudio(),
+        )
+
+        self.assertEqual(res.outcome, "completed")
+        # The old loop polled None frames forever; the no-banner timeout must apply.
+        self.assertLess(clock[0], 105.0)
+
 
 if __name__ == "__main__":
     unittest.main()

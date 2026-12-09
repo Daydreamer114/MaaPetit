@@ -143,7 +143,23 @@ class TestRuntimeRoundNotes(unittest.TestCase):
 
         self.assertEqual(rt.banner_frame(10.0), {"phase": "LISTEN"})
         self.assertEqual(rt.banner_frame(12.0), {"phase": "PLAY"})
-        self.assertIsNone(rt.banner_frame(14.2))
+        # No valid whoosh for the rest of the song, but the beat clock keeps running.
+        self.assertEqual(rt.banner_frame(14.2), {"phase": "LISTEN"})
+        self.assertIsNone(rt.banner_frame(16.7))
+
+    def test_banner_frame_survives_missed_whooshes(self) -> None:
+        rt = cap.RhythmAudioRuntime(bar=2.0)
+        rt.initial_ts = 10.0
+        rt.beat_period = 0.5
+        rt.detector.whooshes = [10.0]  # later cues are buried by the music
+        rt.detector.bar = 2.0
+        rt.detector.notes = [cap.Note(10.5, "A", 0.9)]
+
+        self.assertEqual(rt.banner_frame(10.0), {"phase": "LISTEN"})
+        self.assertEqual(rt.banner_frame(12.0), {"phase": "PLAY"})
+        rt.detector.notes.append(cap.Note(14.6, "D", 0.9))
+        self.assertEqual(rt.banner_frame(14.2), {"phase": "LISTEN"})
+        self.assertEqual(rt.banner_frame(16.0), {"phase": "PLAY"})
 
 
 if __name__ == "__main__":

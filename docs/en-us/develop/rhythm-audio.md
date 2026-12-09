@@ -31,7 +31,7 @@ WASAPI default render endpoint (shared-mode loopback)
   -> detector thread: 300-6000 Hz band-pass -> A/W/D template NCC -> HPSS review for weak notes
   -> the 3-2-1 beeps provide beat_period and beat_zero (the beat clock)
   -> whoosh template marks the LISTEN bar start
-  -> the outer loop reads one entry banner; the session captures no frames and the whoosh/bar drives LISTEN/PLAY
+  -> the outer loop reads one entry banner; the session captures no frames, and the beat clock drives LISTEN/PLAY (whooshes are only the initial anchor)
   -> at each PLAY transition, use the newest whoosh anchor (or extrapolate from the last anchor plus the measured bar), filter listen notes with the measured bar, and snap them to the beat grid (4 slots per beat)
   -> reuse the existing t_play + offset + replay_bias scheduler and key thread
 ```
@@ -86,7 +86,8 @@ The A template reference sits one sixteenth later than the real sound, so `KEY_T
 - Each round's slot count is `beats = round(bar / beat_period)`: 4/4 and 4/2 both have 4 beats and 16 slots; 2/4 has 8; 3/4 has 12. The 4/2 song simply has shorter bars; its beat structure is unchanged.
 - The default `bar` is 2.181 s. After two whooshes, the detector updates it from the median interval.
 - At each PLAY transition, audio mode reads listen notes from the current `t_listen` and history bar window instead of a single-round whoosh; only the vision path uses the newest whoosh anchor.
-- Only whooshes with detected listen notes drive the synthetic LISTEN/PLAY phase and the session end; a whoosh-shaped false positive in the music cannot create an empty round. The chart is windowed by the current `t_listen`, not by the false whoosh.
+- Only whooshes that carry detected listen notes are used to establish the initial anchor for the synthetic LISTEN/PLAY phase; a whoosh-shaped false positive in the music cannot create an empty round. After that anchor the phase runs on the beat clock, so **consecutive missed whooshes do not interrupt the session** (the chart is still windowed by the current `t_listen`).
+- The session end is driven by audio activity: `banner_frame()` returns None after three consecutive bars without any detected note (celebration or lobby), and the existing 4.2 s no-banner timeout ends the session. Frames where `banner_frame()` returns None also count toward that timeout, so the loop cannot idle silently.
 - A single outlier bar interval (a missed transition turning one bar into 2-3 bars) is rejected: audio mode uses `beat_period * 4`, vision/no-count-in uses the recent bar median, and `t_listen` is corrected before reading the chart; the outlier never enters `bar_durations`.
 - `reset()` restores the detector's `bar`; the vision path still extrapolates from the last anchor plus the bar when a whoosh is missed, so the first round or a song change cannot lose the whole round.
 - Filtered notes snap to the beat grid (`beat_zero + k * beat_period / 4`), and clicks use the grid time. A mid-song start without a count-in falls back to the old `bar / 4` grid. Snapping removes detection jitter without a global hard time shift.
@@ -125,6 +126,7 @@ Fallback order:
 | `WHOOSH_MIN_GAP` | 3.0 s | `rhythm_audio.py` | Minimum gap between whooshes |
 | `PREROLL_SEC` | 2.6 s | `rhythm_audio_capture.py` | Buffer tail replayed at session start |
 | `RING_SEC` | 6.0 s | `rhythm_audio_capture.py` | Capture ring length |
+| `PHASE_END_SILENCE_BARS` | 3.0 | `rhythm_audio_capture.py` | Bars without a detected note before the session is considered over |
 | `_BUFFER_HNS` | 200 ms | `rhythm_audio_capture.py` | WASAPI shared-mode engine buffer |
 | `DEFAULT_REPLAY_BIAS` | -0.055 s | `rhythm_vision.py` | Vision key lead |
 | `AUDIO_REPLAY_BIAS` | -0.0175 s | `rhythm_vision.py` | Audio key lead |
@@ -166,11 +168,11 @@ Only the L row is drawn: PLAY-phase audio is noisy in multiplayer or with interf
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-There are 43 tests:
+There are 45 tests:
 
 - `test_rhythm_audio.py`: 15 tests for templates, resampling, HPSS, NCC, round strings, song splitting, bar reset, the 3-2-1 beat clock, and dynamic slot counts.
-- `test_rhythm_audio_capture.py`: 10 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, measured-bar filtering, whoosh-missing extrapolation, slot deduplication, beat re-anchoring, and the capture-free banner phase.
-- `test_rhythm_vision.py`: 18 tests for vision parsing, scheduling, audio chart replacement, late-note appending, audio-only mode, and outlier-bar rejection.
+- `test_rhythm_audio_capture.py`: 11 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, measured-bar filtering, whoosh-missing extrapolation, slot deduplication, beat re-anchoring, the capture-free banner phase, and phase continuity across missed whooshes.
+- `test_rhythm_vision.py`: 19 tests for vision parsing, scheduling, audio chart replacement, late-note appending, audio-only mode, outlier-bar rejection, and ending when synthetic frames stop.
 
 Offline verification used a 59 s hard-difficulty recording: all 13 of 13 rounds and 47 notes matched the hand-checked chart. The streaming path was checked by playing `whoosh.npy` and `a.npy` through the system output and detecting one whoosh and one A with a raw score of 0.67.
 

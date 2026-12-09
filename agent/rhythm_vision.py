@@ -897,6 +897,17 @@ def run_rhythm_session(
         # Use capture midpoint on real clocks to halve FramePool capture-return timestamp lag.
         ts = (loop_start + cap_done) * 0.5 if real_clock else cap_done
         if frame is None:
+            # In audio-only sessions a missing synthesized frame usually means the
+            # phase clock has ended (celebration/lobby). Apply the same no-banner
+            # timeout here; otherwise a whoosh-detection dropout leaves the session
+            # polling silently instead of ending.
+            if audio_active and (now_fn() - last_verified_banner_at) >= NO_BANNER_EXIT_SEC:
+                return _finish(RhythmSessionResult(
+                    rounds=rounds,
+                    notes_played=notes_played,
+                    avg_bar_sec=(sum(bar_durations) / len(bar_durations)) if bar_durations else 0.0,
+                    outcome="completed",
+                ))
             if not sleep_fn(0.02):
                 break
             continue
