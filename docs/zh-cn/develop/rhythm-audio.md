@@ -29,8 +29,9 @@ WASAPI 默认渲染端点（共享模式 loopback）
   -> 20 ms 块，写入 6 s 环形缓冲（采集线程）
   -> begin_session() 回放缓冲尾部 2.6 s（预卷）
   -> 检测线程：300-6000 Hz 带通 -> A/W/D 模板 NCC -> 弱音 HPSS 复核
+  -> 3-2-1 beep 给出 beat_period 与 beat_zero（拍子时钟）
   -> whoosh 模板标记 LISTEN 小节起点
-  -> 每个 PLAY 开始时取最新 whoosh 锚点（缺失时按上一个锚点 + 视觉 bar 外推），用视觉实测 bar 过滤 listen 音符并吸附到 16 分格
+  -> 每个 PLAY 开始时取最新 whoosh 锚点（缺失时按上一个锚点 + 视觉 bar 外推），用视觉实测 bar 过滤 listen 音符并吸附到拍子网格（每拍 4 格）
   -> 沿用原有 t_play + offset + replay_bias 调度与按键线程
 ```
 
@@ -78,11 +79,12 @@ A 模板的参考点比真实发声晚一个十六分音符，因此 `KEY_TIME_O
 
 ## 谱面与回放时序
 
-- whoosh 标记 LISTEN 小节起点，PLAY 小节从 `whoosh + bar` 开始。
-- 正拍为 `whoosh + bar / 4`，十六分格为 `bar / 16`。
-- 默认 `bar = 2.181 s`；检测器在拿到两个 whoosh 后，用间隔中位数反推并更新 bar，适配不同曲速。
+- whoosh 标记 LISTEN 小节起点，PLAY 小节从 `whoosh + bar` 开始；小节只负责切回合，不再决定格子。
+- 3-2-1 的三个 beep 等间隔，间隔即 `beat_period`，第一个 beep 为 `beat_zero`；网格按拍展开，每拍 `BEAT_SUBDIVISIONS = 4` 格。
+- 每个回合的格数由 `beats = round(bar / beat_period)` 决定：4/4 和 4/2 都是 4 拍，16 格；2/4 是 8 格；3/4 是 12 格。4/2 那首只是小节更短，拍子结构不变。
+- 默认 `bar = 2.181 s`；检测器在拿到两个 whoosh 后，用间隔中位数反推并更新 bar。
 - 每个 PLAY 开始时，取与视觉 `t_listen` 相差不超过 1.5 s 的最新 whoosh，并用视觉测得的小节时长（`t_play - t_listen`）过滤 listen 音符。
-- 过滤后的音符会吸附到 16 分格（slot 0 = `whoosh + bar/4`），点击使用格点时间。`GRID_PHASE_SEC` 默认 0，用于整格相位校准；吸附只消除检测抖动，不做全局硬时移。
+- 过滤后的音符吸附到拍子网格（`beat_zero + k * beat_period / 4`），点击使用格点时间；没有 3-2-1 可用的中途进场才退回 `bar / 4` 的旧网格。吸附只消除检测抖动，不做全局硬时移。
 - 检测器的 `reset()` 会把 `bar` 恢复到默认值；音符检测不再依赖每轮 whoosh，whoosh 只作为锚点，缺失时按上一个锚点加视觉小节时长外推，避免首轮、换曲或 whoosh 被音乐盖住时丢音。
 - 音符偏移为 `note.t - whoosh`，与音频采集的绝对时钟无关，whoosh 与音符共用同一个采样计数。
 - 音频与视觉的按键落点通过 `AUDIO_REPLAY_BIAS` 对齐。视觉链路为 `-0.055 s`，音频链路为 `-0.0175 s`，后者等于视觉 bias 加上姿态分类器约 37.5 ms 的滞后。
@@ -113,7 +115,9 @@ MXU 的「常驻辅助」弹窗里，「自动节奏挑战」卡片下方有一�
 | `BAND` | 300-6000 Hz | `rhythm_audio.py` | 检测带通 |
 | `HOP` | 960 采样（20 ms） | `rhythm_audio.py` | 流式块长 |
 | `DEFAULT_BAR` | 2.181 s | `rhythm_audio.py` | 首轮小节时长，之后按 whoosh 间隔更新 |
-| `GRID_PHASE_SEC` | 0.0 s | `rhythm_audio.py` | 16 分格整体相位校准，默认 0 |
+| `BEAT_SUBDIVISIONS` | 4 | `rhythm_audio.py` | 每拍格数；4/4 与 4/2 每小节 16 格 |
+| `COUNTDOWN_MIN_GAP` / `COUNTDOWN_MAX_GAP` | 0.30 / 1.00 s | `rhythm_audio.py` | 3-2-1 beep 间隔范围，覆盖不同曲速 |
+| `GRID_PHASE_SEC` | 0.0 s | `rhythm_audio.py` | 无 3-2-1 时 bar 网格的相位校准 |
 | `WHOOSH_MIN_GAP` | 3.0 s | `rhythm_audio.py` | 两个 whoosh 的最小间隔 |
 | `PREROLL_SEC` | 2.6 s | `rhythm_audio_capture.py` | 会话开始时回放的缓冲长度 |
 | `RING_SEC` | 6.0 s | `rhythm_audio_capture.py` | 采集环形缓冲长度 |
@@ -158,9 +162,9 @@ python -m tests.rhythm_audio_debug
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-当前共 36 项测试：
+当前共 38 项测试：
 
-- `test_rhythm_audio.py`：模板、重采样、HPSS、NCC、回合字符串、曲目切分、bar 重置与 16 分格吸附等 13 项。
+- `test_rhythm_audio.py`：模板、重采样、HPSS、NCC、回合字符串、曲目切分、bar 重置、3-2-1 拍子时钟与动态格数等 15 项。
 - `test_rhythm_audio_capture.py`：格式解析、PCM/浮点转换、44.1 kHz 流式重采样、实测 bar 过滤、whoosh 缺失外推与格点去重等 8 项。
 - `test_rhythm_vision.py`：视觉解析、调度、音频谱面替换/晚到音符补入与音频独占模式等 15 项。
 
@@ -172,7 +176,9 @@ python -m unittest discover -s tests -p "test_rhythm_*.py"
 - `AUDIO_REPLAY_BIAS` 是让两条链路落点一致的初始值，实机多局后可以按判定结果微调。
 - A 的 -136.3 ms 是在当前音效和一首困难曲上校准的；游戏更换音效后需要重新生成模板并复核该偏移。
 - 模板来自当前游戏版本。版本更新更换音效后，按 `resource/audio/rhythm/README.md` 的说明重建。
-- 首轮 bar 使用 2.181 s 默认值，拿到两个 whoosh 后才按实际间隔更新；首轮谱面按视觉实测的小节时长过滤，不依赖这个默认值。
+- 3-2-1 必须落在采集环形缓冲内；中途进场没有倒数时退回 `bar / 4` 的旧网格，精度会下降。
+- 4/2 那首只是小节更短，`beats = round(bar / beat_period)` 会自然得到更少的拍/小节，不需要单独拍号表。
+- 6/8 暂不支持：它的拍是附点四分，每拍 3 格，需要 `BEAT_SUBDIVISIONS = 3` 和不同的拍的相位；短时间不做。
 - 音频模式下谱面完全来自音频，banner 只作为相位时钟；关闭音频开关或不希望使用音频时走原有视觉链路。
 - 如果日志出现「音频采集不可用」或「使用视觉识别」，先检查系统默认输出设备、游戏是否静音，以及 MXU 的「音频识别」开关是否开启。
 

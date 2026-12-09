@@ -147,6 +147,34 @@ class TestRounds(unittest.TestCase):
         outside = ra.Note(whoosh - 0.5, "A", 0.9)
         self.assertEqual(ra.snap_note_to_grid(outside, whoosh, bar).t, outside.t)
 
+    def test_beat_from_countdown_covers_slow_and_fast_tempos(self) -> None:
+        tpl = np.load(TEMPLATE_DIR / "countdown_beep.npy")
+        audio = np.zeros(int(4.0 * ra.SR))
+        for t in (1.0, 1.55, 2.10):
+            i = int(t * ra.SR)
+            audio[i:i + len(tpl)] += tpl
+        beat = ra.beat_from_countdown(audio, TEMPLATE_DIR)
+        self.assertIsNotNone(beat)
+        zero, period = beat
+        self.assertAlmostEqual(zero, 1.0 + ra.WHOOSH_PRE, delta=0.15)
+        self.assertAlmostEqual(period, 0.55, delta=0.03)
+
+    def test_beat_snap_and_dynamic_slots_for_shorter_bars(self) -> None:
+        note = ra.Note(1.0 + 3 * 0.5 / 4.0 + 0.04, "W", 0.9)
+        snapped = ra.snap_note_to_beat(note, 1.0, 0.5)
+        self.assertAlmostEqual(snapped.t, 1.0 + 3 * 0.5 / 4.0, delta=1e-9)
+
+        bar = 2.0
+        whoosh = 1.0
+        notes = [ra.Note(2.0, "A", 0.9), ra.Note(2.25, "D", 0.8), ra.Note(2.5, "W", 0.7)]
+        rounds, _ = ra.build_rounds(
+            notes, [whoosh], bar=bar, beat_period=1.0, beat_zero=2.0
+        )
+        self.assertEqual(rounds[0].slots, 8)
+        self.assertEqual(rounds[0].beat, 1.0)
+        self.assertEqual(len(rounds[0].listen_slots), 8)
+        self.assertEqual(rounds[0].listen_slots, "ADW.....")
+
 
 class TestSyntheticEndToEnd(unittest.TestCase):
     def test_analyze_finds_a_note_in_a_synthetic_bar(self) -> None:

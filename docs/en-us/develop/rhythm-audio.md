@@ -29,8 +29,9 @@ WASAPI default render endpoint (shared-mode loopback)
   -> 20 ms blocks into a 6 s ring buffer (capture thread)
   -> begin_session() replays the last 2.6 s (pre-roll)
   -> detector thread: 300-6000 Hz band-pass -> A/W/D template NCC -> HPSS review for weak notes
+  -> the 3-2-1 beeps provide beat_period and beat_zero (the beat clock)
   -> whoosh template marks the LISTEN bar start
-  -> at each PLAY transition, use the newest whoosh anchor (or extrapolate from the last anchor plus the visual bar), filter listen notes with the visually measured bar, and snap them to the 16th grid
+  -> at each PLAY transition, use the newest whoosh anchor (or extrapolate from the last anchor plus the visual bar), filter listen notes with the visually measured bar, and snap them to the beat grid (4 slots per beat)
   -> reuse the existing t_play + offset + replay_bias scheduler and key thread
 ```
 
@@ -78,11 +79,12 @@ The A template reference sits one sixteenth later than the real sound, so `KEY_T
 
 ## Chart and Replay Timing
 
-- A whoosh marks the LISTEN bar start; the PLAY bar starts at `whoosh + bar`.
-- The downbeat is `whoosh + bar / 4`, and the sixteenth grid is `bar / 16`.
-- The default `bar` is 2.181 s. After two whooshes, the detector updates it from the median interval to follow the song tempo.
+- A whoosh marks the LISTEN bar start; the PLAY bar starts at `whoosh + bar`. The bar only splits rounds; it no longer defines the grid.
+- The three 3-2-1 beeps are evenly spaced: their interval is `beat_period`, and the first beep is `beat_zero`. The grid runs on beats with `BEAT_SUBDIVISIONS = 4` slots per beat.
+- Each round's slot count is `beats = round(bar / beat_period)`: 4/4 and 4/2 both have 4 beats and 16 slots; 2/4 has 8; 3/4 has 12. The 4/2 song simply has shorter bars; its beat structure is unchanged.
+- The default `bar` is 2.181 s. After two whooshes, the detector updates it from the median interval.
 - At each PLAY transition, the newest whoosh within 1.5 s of the visual `t_listen` is used, and the visually measured bar (`t_play - t_listen`) filters the listen notes.
-- Filtered notes are snapped to the 16th grid (slot 0 at `whoosh + bar/4`), and clicks use the grid time. `GRID_PHASE_SEC` defaults to 0 and shifts the whole grid for calibration; snapping removes detection jitter without a global hard time shift.
+- Filtered notes snap to the beat grid (`beat_zero + k * beat_period / 4`), and clicks use the grid time. A mid-song start without a count-in falls back to the old `bar / 4` grid. Snapping removes detection jitter without a global hard time shift.
 - `reset()` restores the detector's `bar` to its configured default; note detection no longer depends on a whoosh every round. The whoosh is only an anchor, and a missed whoosh is extrapolated from the last anchor plus the visually measured bar, so the first round, a song change, or a masked whoosh cannot drop notes.
 - A note's offset is `note.t - whoosh`, independent of the absolute capture clock because the whoosh and the notes share one sample counter.
 - Audio and vision key-down times are aligned through `AUDIO_REPLAY_BIAS`. Vision uses `-0.055 s`; audio uses `-0.0175 s`, which is the vision bias plus the roughly 37.5 ms pose-classifier lag.
@@ -113,7 +115,9 @@ Fallback order:
 | `BAND` | 300-6000 Hz | `rhythm_audio.py` | Detection band-pass |
 | `HOP` | 960 samples (20 ms) | `rhythm_audio.py` | Streaming block size |
 | `DEFAULT_BAR` | 2.181 s | `rhythm_audio.py` | First-round bar, updated from whoosh spacing |
-| `GRID_PHASE_SEC` | 0.0 s | `rhythm_audio.py` | Global 16th-grid phase calibration, default 0 |
+| `BEAT_SUBDIVISIONS` | 4 | `rhythm_audio.py` | Slots per beat; 4/4 and 4/2 use 16 per bar |
+| `COUNTDOWN_MIN_GAP` / `COUNTDOWN_MAX_GAP` | 0.30 / 1.00 s | `rhythm_audio.py` | 3-2-1 beep interval range across tempos |
+| `GRID_PHASE_SEC` | 0.0 s | `rhythm_audio.py` | Bar-grid phase fallback when no count-in exists |
 | `WHOOSH_MIN_GAP` | 3.0 s | `rhythm_audio.py` | Minimum gap between whooshes |
 | `PREROLL_SEC` | 2.6 s | `rhythm_audio_capture.py` | Buffer tail replayed at session start |
 | `RING_SEC` | 6.0 s | `rhythm_audio_capture.py` | Capture ring length |
@@ -158,9 +162,9 @@ Only the L row is drawn: PLAY-phase audio is noisy in multiplayer or with interf
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-There are 36 tests:
+There are 38 tests:
 
-- `test_rhythm_audio.py`: 13 tests for templates, resampling, HPSS, NCC, round strings, song splitting, bar reset, and 16th-grid snapping.
+- `test_rhythm_audio.py`: 15 tests for templates, resampling, HPSS, NCC, round strings, song splitting, bar reset, the 3-2-1 beat clock, and dynamic slot counts.
 - `test_rhythm_audio_capture.py`: 8 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, measured-bar filtering, whoosh-missing extrapolation, and slot deduplication.
 - `test_rhythm_vision.py`: 15 tests for vision parsing, scheduling, audio chart replacement, late-note appending, and audio-only mode.
 
@@ -172,7 +176,9 @@ Offline verification used a 59 s hard-difficulty recording: all 13 of 13 rounds 
 - `AUDIO_REPLAY_BIAS` aligns the two paths initially; tune it after several in-game runs if judging shows a consistent offset.
 - The A offset of -136.3 ms was calibrated on the current sound set and one hard song. Rebuild templates and re-check it after a game sound update.
 - Templates follow the current game version. See `resource/audio/rhythm/README.md` for rebuilding.
-- The first round uses the 2.181 s default bar; its chart is filtered by the visually measured bar, so the default does not drop late notes.
+- The 3-2-1 must be inside the capture ring; a mid-song start without a count-in falls back to the old `bar / 4` grid with lower accuracy.
+- The 4/2 song only has shorter bars; `beats = round(bar / beat_period)` naturally yields fewer beats per bar, so no signature table is needed.
+- 6/8 is not supported yet: its beat is a dotted quarter with 3 slots per beat, which needs `BEAT_SUBDIVISIONS = 3` and a different phase.
 - In audio mode the chart comes entirely from audio and the banner is only the phase clock. Turning the audio switch off uses the original vision path.
 - If the log reports unavailable capture or a vision fallback, check the default output device, whether the game is muted, and whether the MXU audio switch is on.
 

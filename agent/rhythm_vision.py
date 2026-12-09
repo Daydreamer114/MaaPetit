@@ -673,6 +673,12 @@ def run_rhythm_session(
             audio_active = bool(audio.begin_session())
             if not audio_active and log_fn is not None:
                 log_fn("节奏挑战：音频采集暂不可用，本次使用视觉识别。")
+            elif log_fn is not None:
+                beat_period = getattr(audio, "beat_period", None)
+                if beat_period:
+                    log_fn(f"节奏挑战：3-2-1 锁定拍子 {beat_period * 1000:.0f}ms。")
+                else:
+                    log_fn("节奏挑战：未捕获 3-2-1，使用 bar/4 回退网格。")
         except Exception as exc:
             audio_active = False
             if log_fn is not None:

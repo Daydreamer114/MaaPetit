@@ -50,11 +50,14 @@ from pathlib import Path
 import numpy as np
 
 from rhythm_audio import (
+    BEAT_SUBDIVISIONS,
     DEFAULT_BAR,
     HOP,
     SR,
     Note,
     RhythmAudioDetector,
+    beat_from_countdown,
+    snap_note_to_beat,
     snap_note_to_grid,
 )
 
@@ -86,6 +89,7 @@ _BUFFER_HNS = 2_000_000
 _POLL_SEC = 0.002
 PREROLL_SEC = 2.6
 RING_SEC = 6.0
+COUNTDOWN_WINDOW_SEC = 6.0
 
 
 class GUID(ctypes.Structure):
@@ -470,6 +474,8 @@ class RhythmAudioRuntime:
         self._active = False
         self._anchor_whoosh: float | None = None
         self._anchor_round = 0
+        self.beat_period: float | None = None
+        self.beat_zero: float | None = None
 
     # ---------------------------------------------------------------- public
     @property
@@ -494,6 +500,15 @@ class RhythmAudioRuntime:
         self.detector.reset()
         self._anchor_whoosh = None
         self._anchor_round = 0
+        self.beat_period = None
+        self.beat_zero = None
+        count_blocks, _ = self.capture.blocks_since(time.monotonic() - COUNTDOWN_WINDOW_SEC)
+        if count_blocks:
+            count_audio = np.concatenate([block for _, _, block in count_blocks])
+            found = beat_from_countdown(count_audio, self.detector.template_dir)
+            if found is not None:
+                self.beat_zero = count_blocks[0][1] + found[0]
+                self.beat_period = found[1]
         self._active = True
         start_t = time.monotonic() - PREROLL_SEC
         blocks, latest = self.capture.blocks_since(start_t)
@@ -543,27 +558,31 @@ class RhythmAudioRuntime:
         return expected, self.notes_for_whoosh(expected, bar=bar)
 
     def notes_for_whoosh(self, whoosh: float, bar: float | None = None) -> list[Note]:
-        """Notes belonging to ``whoosh``'s LISTEN bar, snapped to the 16th grid.
+        """Notes belonging to ``whoosh``'s LISTEN bar, snapped to the beat grid.
 
-        ``bar`` should be the visually measured LISTEN duration for the current round;
-        it is more reliable than the detector's estimate on the first round of a song.
-        The grid uses the same slot-0-downbeat convention as the debug UI. If two
-        candidates land on the same slot, the higher-scoring one wins.
+        With a 3-2-1 beat clock, notes snap to the global beat subdivisions; without
+        one, the round's 4/4 bar grid is the fallback. ``bar`` should be the visually
+        measured LISTEN duration for the current round.
         """
         bar = float(self.detector.bar) if bar is None else float(bar)
-        step = bar / 16.0
-        downbeat = whoosh + bar / 4.0
         best: dict[int, Note] = {}
         for note in list(self.detector.notes):
             if not (whoosh - 0.10 <= note.t < whoosh + bar - 0.02):
                 continue
-            snapped = snap_note_to_grid(note, whoosh, bar)
+            if self.beat_period is not None and self.beat_zero is not None:
+                snapped = snap_note_to_beat(note, self.beat_zero, self.beat_period)
+                step = self.beat_period / BEAT_SUBDIVISIONS
+                index = int(round((snapped.t - self.beat_zero) / step))
+            else:
+                snapped = snap_note_to_grid(note, whoosh, bar)
+                step = bar / 16.0
+                downbeat = whoosh + bar / 4.0
+                index = int(round((snapped.t - downbeat) / step))
             if not (whoosh <= snapped.t < whoosh + bar):
                 continue
-            slot = int(round((snapped.t - downbeat) / step))
-            if slot not in best or snapped.score > best[slot].score:
-                best[slot] = snapped
-        return [best[slot] for slot in sorted(best)]
+            if index not in best or snapped.score > best[index].score:
+                best[index] = snapped
+        return [best[index] for index in sorted(best)]
 
     # --------------------------------------------------------------- feeder
     def _feed_loop(self, initial: list[tuple[int, float, np.ndarray]], latest: int) -> None:

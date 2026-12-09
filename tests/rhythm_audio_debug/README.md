@@ -11,7 +11,7 @@ L 行    | ██ 音符 ██ |   (空)   |        | ██ 音符 ██ |   
 ```
 
 - 每个 round 固定两段：前半 LISTEN、后半 PLAY。
-- 只在 LISTEN 半段画 16 分格和音符，PLAY 半段是暗色空块，保证 x 轴仍和视频时间一致。
+- 只在 LISTEN 半段画拍子格线和音符，PLAY 半段是暗色空块，保证 x 轴仍和视频时间一致。
 - 自动用 3-2-1 倒数（以及长间隔）切分曲目；每首曲子从 **R01** 重新计数，标签形如 `S2 R01`。
 - P 行已移除：play 段音频很乱，不参与判定。
 
@@ -64,8 +64,8 @@ python -m tests.rhythm_audio_debug --video ... --start 120.5
 - 顶部：视频画面；还没选视频时整个区域就是「点击选择录屏」大按钮，选中并加载后按钮消失。
 - 中间：「打开视频…」（随时切换）、播放/暂停、上/下一格、进度条、倍速（0.5×/1×/2×）。
 - 下方：L 行时间轴；点击任意位置跳转。
-- `grid phase (s)`：平移 16 分格线（默认取 `agent/rhythm_audio.py` 的 `GRID_PHASE_SEC`，当前 0），用来肉眼确认音符是否落格。
-- 谱面音符已吸附到 16 分格（slot 0 = whoosh + bar/4），所以正常情况下音符应正落在格线上。
+- `grid phase (s)`：平移拍子格线（默认取 `agent/rhythm_audio.py` 的 `GRID_PHASE_SEC`，当前 0），用来肉眼确认音符是否落格。
+- 谱面音符已吸附到拍子网格（每拍 4 格；4/4 与 4/2 为 16 格/小节），所以正常情况下音符应正落在格线上。
 - `view rounds`：时间轴显示多少个回合（默认 4，0 = 全部）；播放头移出视野会自动跟随。
 - 底部状态栏：当前时间、round、阶段、附近音符的 key/score/source。
 
@@ -81,5 +81,5 @@ python -m tests.rhythm_audio_debug --video ... --start 120.5
 ## 说明
 
 - 视频按时间戳逐帧 seek，播放时不会逐渐跑在时间轴前面。
-- 分析结果来自 `agent/rhythm_audio.py`，与运行时模块是同一套参数（阈值、A −136.3 ms、16 分格）。
+- 分析结果来自 `agent/rhythm_audio.py`，与运行时模块是同一套参数（阈值、A −136.3 ms、拍子网格）。
 - 这个目录不是 unittest；不会被 `python -m unittest discover` 收集。

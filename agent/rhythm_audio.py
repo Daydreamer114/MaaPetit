@@ -72,7 +72,9 @@ WHOOSH_PRE = 0.08
 WHOOSH_THR = 0.50
 WHOOSH_MIN_GAP = 3.0
 COUNTDOWN_THR = 0.60
-COUNTDOWN_MIN_GAP = 0.20
+COUNTDOWN_MIN_GAP = 0.30
+COUNTDOWN_MAX_GAP = 1.00
+BEAT_SUBDIVISIONS = 4
 
 RAW_ACCEPT = {"A": 0.55, "W": 0.45, "D": 0.55}
 RAW_FLOOR = 0.40
@@ -115,6 +117,8 @@ class Round:
     play_notes: list[Note] = field(default_factory=list)
     song: int = 0          # 1-based song index (split by 321 countdown / long gaps)
     index: int = 0         # 1-based round index inside the song
+    beat: float = 0.0      # one beat duration used for this round's grid
+    slots: int = 16        # subdivisions drawn for the LISTEN/PLAY bar
 
 
 @dataclass
@@ -124,6 +128,8 @@ class Analysis:
     rounds: list[Round]
     bar: float
     countdowns: list[float] = field(default_factory=list)
+    beat_period: float = 0.0
+    beat_zero: float = 0.0
 
 
 def _bandpass(sr: int):
@@ -380,8 +386,8 @@ def _detect_whooshes(audio48: np.ndarray, template_dir: Path) -> list[float]:
     return [float(times[p]) for p in peaks]
 
 
-def _detect_countdown(audio48: np.ndarray, template_dir: Path) -> list[float]:
-    """Detect the 3-2-1 count-in; returns the times of the "1" beep of each group."""
+def _detect_countdown_groups(audio48: np.ndarray, template_dir: Path) -> list[tuple[float, float, float]]:
+    """Find 3-2-1 groups with equal beep spacing; returns (t3, t2, t1)."""
     path = Path(template_dir) / "countdown_beep.npy"
     if not path.exists():
         return []
@@ -389,19 +395,44 @@ def _detect_countdown(audio48: np.ndarray, template_dir: Path) -> list[float]:
     band = sosfilt(_bandpass(SR), audio48)
     ncc = _ncc(band, tpl)
     times = np.arange(len(ncc)) / SR + WHOOSH_PRE
-    peaks, _ = find_peaks(ncc, height=COUNTDOWN_THR, distance=int(COUNTDOWN_MIN_GAP * SR))
+    peaks, _ = find_peaks(ncc, height=COUNTDOWN_THR, distance=int(0.15 * SR))
     beeps = [float(times[p]) for p in peaks]
-    out: list[float] = []
+    groups: list[tuple[float, float, float]] = []
     i = 0
     while i + 2 < len(beeps):
         d1 = beeps[i + 1] - beeps[i]
         d2 = beeps[i + 2] - beeps[i + 1]
-        if 0.45 <= d1 <= 0.65 and 0.45 <= d2 <= 0.65:
-            out.append(beeps[i + 2])
+        if (
+            COUNTDOWN_MIN_GAP <= d1 <= COUNTDOWN_MAX_GAP
+            and COUNTDOWN_MIN_GAP <= d2 <= COUNTDOWN_MAX_GAP
+            and abs(d1 - d2) <= 0.15
+        ):
+            groups.append((beeps[i], beeps[i + 1], beeps[i + 2]))
             i += 3
         else:
             i += 1
-    return out
+    return groups
+
+
+def _detect_countdown(audio48: np.ndarray, template_dir: Path) -> list[float]:
+    """Detect the 3-2-1 count-in; returns the times of the "1" beep of each group."""
+    return [group[2] for group in _detect_countdown_groups(audio48, template_dir)]
+
+
+def beat_from_countdown(audio48: np.ndarray, template_dir: Path) -> tuple[float, float] | None:
+    """Return ``(beat_zero, beat_period)`` from the last 3-2-1 group.
+
+    ``beat_zero`` is the first beep of the group; the three beeps are consecutive
+    beats, so the beat grid extends over the whole song from there.
+    """
+    groups = _detect_countdown_groups(audio48, template_dir)
+    if not groups:
+        return None
+    t3, _, t1 = groups[-1]
+    period = (t1 - t3) / 2.0
+    if period <= 0.0:
+        return None
+    return t3, period
 
 
 def _detect_notes(audio48: np.ndarray, template_dir: Path) -> list[Note]:
@@ -441,18 +472,26 @@ def _detect_notes(audio48: np.ndarray, template_dir: Path) -> list[Note]:
     return merged
 
 
-def _slot(t: float, start: float, bar: float) -> int:
-    return int(round((t - (start + bar / 4.0)) / (bar / 16.0)))
+def _slot(t: float, start: float, beat: float, slots: int) -> int:
+    step = beat / BEAT_SUBDIVISIONS
+    origin = start + beat
+    return int(round((t - origin) / step))
+
+
+def snap_note_to_beat(note: Note, beat_zero: float, beat_period: float,
+                      subdivisions: int = BEAT_SUBDIVISIONS) -> Note:
+    """Move a detected note to the nearest beat-subdivision line."""
+    if beat_period <= 0.0 or subdivisions <= 0:
+        return note
+    step = beat_period / subdivisions
+    index = int(round((note.t - beat_zero) / step))
+    target = beat_zero + index * step
+    return note.shifted(target - note.t)
 
 
 def snap_note_to_grid(note: Note, whoosh: float, bar: float,
                       phase: float = GRID_PHASE_SEC) -> Note:
-    """Move a detected LISTEN note to the nearest 16th grid line.
-
-    Slot 0 is the downbeat at ``whoosh + bar / 4`` (the same convention as the
-    debug UI). A note whose nearest grid line falls outside the LISTEN bar is left
-    untouched. ``phase`` shifts the whole grid and defaults to zero.
-    """
+    """Bar-based fallback: snap to the 4/4 16th grid when no beat clock exists."""
     if bar <= 0.0:
         return note
     step = bar / 16.0
@@ -464,12 +503,12 @@ def snap_note_to_grid(note: Note, whoosh: float, bar: float,
     return note.shifted(target - note.t)
 
 
-def _slots(notes: list[Note], start: float, bar: float) -> str:
-    grid = ["."] * 16
+def _slots(notes: list[Note], start: float, beat: float, slots: int) -> str:
+    grid = ["."] * max(0, slots)
     best: dict[int, Note] = {}
     for n in notes:
-        j = _slot(n.t, start, bar)
-        if 0 <= j < 16 and (j not in best or n.score > best[j].score):
+        j = _slot(n.t, start, beat, slots)
+        if 0 <= j < slots and (j not in best or n.score > best[j].score):
             best[j] = n
     for j, n in best.items():
         grid[j] = n.key
@@ -534,6 +573,8 @@ def build_rounds(
     whooshes: list[float],
     bar: float | None = None,
     countdowns: list[float] | None = None,
+    beat_period: float | None = None,
+    beat_zero: float | None = None,
 ) -> tuple[list[Round], float]:
     """Group notes into LISTEN+PLAY rounds. Returns (rounds, bar)."""
     if not whooshes:
@@ -550,7 +591,16 @@ def build_rounds(
     for song_idx, segment in enumerate(_split_songs(whooshes, bar, countdowns), 1):
         for round_idx, L0 in enumerate(segment, 1):
             play0 = L0 + bar
-            ln = [snap_note_to_grid(n, L0, bar) for n in notes
+            if beat_period and beat_period > 0.0:
+                beat = float(beat_period)
+                beats = max(1, int(round(bar / beat)))
+                slots = beats * BEAT_SUBDIVISIONS
+                snap_zero = beat_zero if beat_zero is not None else L0 + beat
+            else:
+                beat = bar / 4.0
+                slots = 16
+                snap_zero = L0 + beat
+            ln = [snap_note_to_beat(n, snap_zero, beat) for n in notes
                   if L0 - 0.05 <= n.t < L0 + bar - 0.05]
             pn = [n for n in notes if play0 - 0.05 <= n.t < play0 + bar - 0.05]
             rounds.append(
@@ -558,12 +608,14 @@ def build_rounds(
                     listen_start=L0,
                     play_start=play0,
                     bar=bar,
-                    listen_slots=_slots(ln, L0, bar),
-                    play_slots=_slots(pn, play0, bar),
+                    listen_slots=_slots(ln, L0, beat, slots),
+                    play_slots=_slots(pn, play0, beat, slots),
                     listen_notes=ln,
                     play_notes=pn,
                     song=song_idx,
                     index=round_idx,
+                    beat=beat,
+                    slots=slots,
                 )
             )
     return rounds, bar

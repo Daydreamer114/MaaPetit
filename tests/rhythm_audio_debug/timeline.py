@@ -1,6 +1,6 @@
 """One L row on the recording's time axis (video-editor style).
 
-Each round occupies two bars: the LISTEN half carries the 16th grid and the detected
+Each round occupies two bars: the LISTEN half carries the beat grid and the detected
 notes, the PLAY half is a dim gap so the x axis still matches the video timeline.
 The P row was removed: play-phase audio is noisy and is not used for the chart.
 
@@ -169,13 +169,15 @@ class TimelineView(tk.Canvas):
             self._draw_note(note, y)
 
     def _draw_grid(self, rnd: ra.Round, xa: float, xb: float, y: int) -> None:
-        downbeat = rnd.listen_start + rnd.bar / 4.0 + self.phase
-        step = rnd.bar / 16.0
-        for k in range(16):
+        beat = rnd.beat or rnd.bar / 4.0
+        slots = rnd.slots or 16
+        downbeat = rnd.listen_start + beat + self.phase
+        step = beat / ra.BEAT_SUBDIVISIONS
+        for k in range(slots):
             x = self.time_to_x(downbeat + k * step)
             if x <= xa + 1 or x >= xb - 1:
                 continue
-            color = GRID_BEAT if k % 4 == 0 else GRID
+            color = GRID_BEAT if k % ra.BEAT_SUBDIVISIONS == 0 else GRID
             self.create_line(x, y + 4, x, y + ROW_H - 4, fill=color, width=1)
 
     def _draw_note(self, note: ra.Note, y: int) -> None:
