@@ -30,7 +30,7 @@ WASAPI 默认渲染端点（共享模式 loopback）
   -> begin_session() 回放缓冲尾部 2.6 s（预卷）
   -> 检测线程：300-6000 Hz 带通 -> A/W/D 模板 NCC -> 弱音 HPSS 复核
   -> whoosh 模板标记 LISTEN 小节起点
-  -> 每个 PLAY 开始时取最新 whoosh 锚点（缺失时按上一个锚点 + 视觉 bar 外推），用视觉实测 bar 过滤 listen 音符
+  -> 每个 PLAY 开始时取最新 whoosh 锚点（缺失时按上一个锚点 + 视觉 bar 外推），用视觉实测 bar 过滤 listen 音符并吸附到 16 分格
   -> 沿用原有 t_play + offset + replay_bias 调度与按键线程
 ```
 
@@ -82,6 +82,7 @@ A 模板的参考点比真实发声晚一个十六分音符，因此 `KEY_TIME_O
 - 正拍为 `whoosh + bar / 4`，十六分格为 `bar / 16`。
 - 默认 `bar = 2.181 s`；检测器在拿到两个 whoosh 后，用间隔中位数反推并更新 bar，适配不同曲速。
 - 每个 PLAY 开始时，取与视觉 `t_listen` 相差不超过 1.5 s 的最新 whoosh，并用视觉测得的小节时长（`t_play - t_listen`）过滤 listen 音符。
+- 过滤后的音符会吸附到 16 分格（slot 0 = `whoosh + bar/4`），点击使用格点时间。`GRID_PHASE_SEC` 默认 0，用于整格相位校准；吸附只消除检测抖动，不做全局硬时移。
 - 检测器的 `reset()` 会把 `bar` 恢复到默认值；音符检测不再依赖每轮 whoosh，whoosh 只作为锚点，缺失时按上一个锚点加视觉小节时长外推，避免首轮、换曲或 whoosh 被音乐盖住时丢音。
 - 音符偏移为 `note.t - whoosh`，与音频采集的绝对时钟无关，whoosh 与音符共用同一个采样计数。
 - 音频与视觉的按键落点通过 `AUDIO_REPLAY_BIAS` 对齐。视觉链路为 `-0.055 s`，音频链路为 `-0.0175 s`，后者等于视觉 bias 加上姿态分类器约 37.5 ms 的滞后。
@@ -112,6 +113,7 @@ MXU 的「常驻辅助」弹窗里，「自动节奏挑战」卡片下方有一�
 | `BAND` | 300-6000 Hz | `rhythm_audio.py` | 检测带通 |
 | `HOP` | 960 采样（20 ms） | `rhythm_audio.py` | 流式块长 |
 | `DEFAULT_BAR` | 2.181 s | `rhythm_audio.py` | 首轮小节时长，之后按 whoosh 间隔更新 |
+| `GRID_PHASE_SEC` | 0.0 s | `rhythm_audio.py` | 16 分格整体相位校准，默认 0 |
 | `WHOOSH_MIN_GAP` | 3.0 s | `rhythm_audio.py` | 两个 whoosh 的最小间隔 |
 | `PREROLL_SEC` | 2.6 s | `rhythm_audio_capture.py` | 会话开始时回放的缓冲长度 |
 | `RING_SEC` | 6.0 s | `rhythm_audio_capture.py` | 采集环形缓冲长度 |
@@ -156,10 +158,10 @@ python -m tests.rhythm_audio_debug
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-当前共 34 项测试：
+当前共 36 项测试：
 
-- `test_rhythm_audio.py`：模板、重采样、HPSS、NCC、回合字符串、曲目切分与 bar 重置等 12 项。
-- `test_rhythm_audio_capture.py`：格式解析、PCM/浮点转换、44.1 kHz 流式重采样、实测 bar 过滤与 whoosh 缺失外推等 7 项。
+- `test_rhythm_audio.py`：模板、重采样、HPSS、NCC、回合字符串、曲目切分、bar 重置与 16 分格吸附等 13 项。
+- `test_rhythm_audio_capture.py`：格式解析、PCM/浮点转换、44.1 kHz 流式重采样、实测 bar 过滤、whoosh 缺失外推与格点去重等 8 项。
 - `test_rhythm_vision.py`：视觉解析、调度、音频谱面替换/晚到音符补入与音频独占模式等 15 项。
 
 离线验证使用困难局 59 s 录屏，谱面 13/13 回合、47 个音符与手工核对表逐格一致。流式链路另用系统回放 `whoosh.npy` 和 `a.npy` 验证，检测到 1 个 whoosh 和 1 个 A，原始分数 0.67。

@@ -134,6 +134,19 @@ class TestRounds(unittest.TestCase):
         self.assertEqual(ra.KEY_TIME_OFFSET["W"], 0.0)
         self.assertEqual(ra.KEY_TIME_OFFSET["D"], 0.0)
 
+    def test_snap_note_to_grid_moves_jitter_and_leaves_outside_notes(self) -> None:
+        bar = 2.85
+        whoosh = 1.0
+        step = bar / 16.0
+        downbeat = whoosh + bar / 4.0
+        raw = ra.Note(downbeat + 4 * step + 0.045, "W", 0.9)
+        snapped = ra.snap_note_to_grid(raw, whoosh, bar)
+        self.assertAlmostEqual(snapped.t, downbeat + 4 * step, delta=1e-9)
+        self.assertEqual(snapped.key, "W")
+
+        outside = ra.Note(whoosh - 0.5, "A", 0.9)
+        self.assertEqual(ra.snap_note_to_grid(outside, whoosh, bar).t, outside.t)
+
 
 class TestSyntheticEndToEnd(unittest.TestCase):
     def test_analyze_finds_a_note_in_a_synthetic_bar(self) -> None:

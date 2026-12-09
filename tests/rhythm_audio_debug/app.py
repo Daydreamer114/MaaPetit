@@ -38,7 +38,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from .analysis import Recording, load_recording
-from .timeline import DEFAULT_VIEW_ROUNDS, TimelineView
+from .timeline import DEFAULT_VIEW_ROUNDS, GRID_PHASE_SEC, TimelineView
 from .video import FrameSource, fit_frame, to_photo_image
 
 VIDEO_W, VIDEO_H = 960, 540
@@ -108,7 +108,7 @@ class DebugApp(tk.Tk):
         phase_bar.pack(fill="x", padx=8, pady=(0, 2))
         tk.Label(phase_bar, text="grid phase (s)", fg="#9a9ab0", bg="#101014",
                  font=("Consolas", 9)).pack(side="left")
-        self.phase = tk.DoubleVar(value=0.0)
+        self.phase = tk.DoubleVar(value=GRID_PHASE_SEC)
         tk.Scale(phase_bar, variable=self.phase, from_=-0.15, to=0.15,
                  resolution=0.005, orient="horizontal", length=220,
                  command=lambda _v: self._on_phase()).pack(side="left", padx=6)

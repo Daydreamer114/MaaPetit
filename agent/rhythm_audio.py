@@ -29,6 +29,8 @@ Tunables (module constants)
 - ``KEY_TIME_OFFSET = {"A": -0.1363, "W": 0.0, "D": 0.0}``: A template reference is one
   16th late; W/D need no correction.
 - ``DEFAULT_BAR = 2.181 s``; ``RhythmAudioDetector`` updates the bar from whoosh spacing.
+- ``GRID_PHASE_SEC = 0.0``: optional 16th-grid phase calibration. Detected LISTEN
+  notes are snapped to ``whoosh + bar/4 + phase + slot * bar/16`` before scheduling.
 """
 from __future__ import annotations
 
@@ -82,6 +84,7 @@ VERIFY_DELAY = 0.30
 KEY_TIME_OFFSET = {"A": -0.1363, "W": 0.0, "D": 0.0}
 
 DEFAULT_BAR = 2.181
+GRID_PHASE_SEC = 0.0  # optional 16th-grid phase calibration; 0 = whoosh + bar/4
 KEYS = "AWD"
 WHOOSH_FILES = ("whoosh.npy",)
 
@@ -442,6 +445,25 @@ def _slot(t: float, start: float, bar: float) -> int:
     return int(round((t - (start + bar / 4.0)) / (bar / 16.0)))
 
 
+def snap_note_to_grid(note: Note, whoosh: float, bar: float,
+                      phase: float = GRID_PHASE_SEC) -> Note:
+    """Move a detected LISTEN note to the nearest 16th grid line.
+
+    Slot 0 is the downbeat at ``whoosh + bar / 4`` (the same convention as the
+    debug UI). A note whose nearest grid line falls outside the LISTEN bar is left
+    untouched. ``phase`` shifts the whole grid and defaults to zero.
+    """
+    if bar <= 0.0:
+        return note
+    step = bar / 16.0
+    downbeat = whoosh + bar / 4.0 + phase
+    slot = int(round((note.t - downbeat) / step))
+    target = downbeat + slot * step
+    if not (whoosh <= target < whoosh + bar):
+        return note
+    return note.shifted(target - note.t)
+
+
 def _slots(notes: list[Note], start: float, bar: float) -> str:
     grid = ["."] * 16
     best: dict[int, Note] = {}
@@ -528,7 +550,8 @@ def build_rounds(
     for song_idx, segment in enumerate(_split_songs(whooshes, bar, countdowns), 1):
         for round_idx, L0 in enumerate(segment, 1):
             play0 = L0 + bar
-            ln = [n for n in notes if L0 - 0.05 <= n.t < L0 + bar - 0.05]
+            ln = [snap_note_to_grid(n, L0, bar) for n in notes
+                  if L0 - 0.05 <= n.t < L0 + bar - 0.05]
             pn = [n for n in notes if play0 - 0.05 <= n.t < play0 + bar - 0.05]
             rounds.append(
                 Round(

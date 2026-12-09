@@ -49,7 +49,14 @@ from pathlib import Path
 
 import numpy as np
 
-from rhythm_audio import DEFAULT_BAR, HOP, SR, Note, RhythmAudioDetector
+from rhythm_audio import (
+    DEFAULT_BAR,
+    HOP,
+    SR,
+    Note,
+    RhythmAudioDetector,
+    snap_note_to_grid,
+)
 
 # ---------------------------------------------------------------- COM plumbing
 _HRESULT = ctypes.c_long
@@ -536,13 +543,27 @@ class RhythmAudioRuntime:
         return expected, self.notes_for_whoosh(expected, bar=bar)
 
     def notes_for_whoosh(self, whoosh: float, bar: float | None = None) -> list[Note]:
-        """Notes belonging to ``whoosh``'s LISTEN bar.
+        """Notes belonging to ``whoosh``'s LISTEN bar, snapped to the 16th grid.
 
         ``bar`` should be the visually measured LISTEN duration for the current round;
         it is more reliable than the detector's estimate on the first round of a song.
+        The grid uses the same slot-0-downbeat convention as the debug UI. If two
+        candidates land on the same slot, the higher-scoring one wins.
         """
         bar = float(self.detector.bar) if bar is None else float(bar)
-        return [n for n in list(self.detector.notes) if whoosh - 0.02 <= n.t < whoosh + bar - 0.02]
+        step = bar / 16.0
+        downbeat = whoosh + bar / 4.0
+        best: dict[int, Note] = {}
+        for note in list(self.detector.notes):
+            if not (whoosh - 0.10 <= note.t < whoosh + bar - 0.02):
+                continue
+            snapped = snap_note_to_grid(note, whoosh, bar)
+            if not (whoosh <= snapped.t < whoosh + bar):
+                continue
+            slot = int(round((snapped.t - downbeat) / step))
+            if slot not in best or snapped.score > best[slot].score:
+                best[slot] = snapped
+        return [best[slot] for slot in sorted(best)]
 
     # --------------------------------------------------------------- feeder
     def _feed_loop(self, initial: list[tuple[int, float, np.ndarray]], latest: int) -> None:

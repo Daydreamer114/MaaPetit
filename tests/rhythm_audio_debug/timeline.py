@@ -10,6 +10,7 @@ does not get squeezed into a few pixels.
 Tunables
 --------
 - ``DEFAULT_VIEW_ROUNDS = 4`` (0 = show all rounds).
+- ``GRID_PHASE_SEC`` mirrors ``rhythm_audio.GRID_PHASE_SEC`` for the initial grid phase.
 - ``MARGIN_LEFT / MARGIN_RIGHT`` and ``ROW_H``: geometry.
 - ``COLORS`` / ``GRID`` / ``PLAYHEAD``: drawing colours.
 """
@@ -38,6 +39,7 @@ MARGIN_LEFT = 54
 MARGIN_RIGHT = 12
 ROW_H = 44
 DEFAULT_VIEW_ROUNDS = 4
+GRID_PHASE_SEC = ra.GRID_PHASE_SEC
 
 
 class TimelineView(tk.Canvas):
@@ -46,7 +48,7 @@ class TimelineView(tk.Canvas):
         self.on_seek = on_seek
         self.analysis: ra.Analysis | None = None
         self.time = 0.0
-        self.phase = 0.0
+        self.phase = GRID_PHASE_SEC
         self.view_rounds = DEFAULT_VIEW_ROUNDS
         self.view_start = 0.0
         self.view_span = 1.0

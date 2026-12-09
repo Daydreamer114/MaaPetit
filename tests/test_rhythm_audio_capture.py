@@ -98,6 +98,23 @@ class TestRuntimeRoundNotes(unittest.TestCase):
         self.assertAlmostEqual(whoosh, 18.0, delta=1e-6)
         self.assertEqual([n.key for n in notes], ["W"])
 
+    def test_notes_for_whoosh_snaps_and_deduplicates_by_slot(self) -> None:
+        rt = cap.RhythmAudioRuntime(bar=2.0)
+        whoosh = 10.0
+        downbeat = whoosh + 2.0 / 4.0
+        step = 2.0 / 16.0
+        rt.detector.notes = [
+            cap.Note(downbeat + 2 * step + 0.040, "W", 0.80),
+            cap.Note(downbeat + 2 * step - 0.030, "A", 0.90),
+            cap.Note(downbeat + 4 * step, "D", 0.70),
+        ]
+
+        notes = rt.notes_for_whoosh(whoosh, bar=2.0)
+
+        self.assertEqual([n.key for n in notes], ["A", "D"])
+        self.assertAlmostEqual(notes[0].t, downbeat + 2 * step, delta=1e-9)
+        self.assertAlmostEqual(notes[1].t, downbeat + 4 * step, delta=1e-9)
+
 
 if __name__ == "__main__":
     unittest.main()
