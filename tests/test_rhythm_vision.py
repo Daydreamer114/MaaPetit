@@ -490,7 +490,7 @@ class TestRhythmSessionAudioChart(unittest.TestCase):
             def end_session(self) -> None:
                 ended.append(True)
 
-            def round_notes(self, expected_listen: float, bar: float | None = None):
+            def round_notes(self, expected_listen: float, round_index: int, bar: float | None = None):
                 return 100.0, self.notes_for_whoosh(100.0, bar=bar)
 
             def notes_for_whoosh(self, whoosh: float, bar: float | None = None):
@@ -592,7 +592,7 @@ class TestRhythmSessionAudioOnly(unittest.TestCase):
             def end_session(self) -> None:
                 pass
 
-            def round_notes(self, expected_listen: float, bar: float | None = None):
+            def round_notes(self, expected_listen: float, round_index: int, bar: float | None = None):
                 return 100.0, []
 
             def notes_for_whoosh(self, whoosh: float, bar: float | None = None):

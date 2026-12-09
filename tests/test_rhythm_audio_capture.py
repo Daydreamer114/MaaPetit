@@ -77,12 +77,26 @@ class TestRuntimeRoundNotes(unittest.TestCase):
         rt.detector.notes = [cap.Note(10.0, "A", 0.9), cap.Note(12.5, "W", 0.9)]
         rt.detector.whooshes = [10.0]
 
-        whoosh, notes = rt.round_notes(10.0, bar=3.0)
+        whoosh, notes = rt.round_notes(10.0, round_index=1, bar=3.0)
         self.assertEqual(whoosh, 10.0)
         self.assertEqual([n.key for n in notes], ["A", "W"])
 
-        _, notes = rt.round_notes(10.0, bar=2.0)
+        _, notes = rt.round_notes(10.0, round_index=1, bar=2.0)
         self.assertEqual([n.key for n in notes], ["A"])
+
+    def test_round_notes_extrapolates_missing_whoosh(self) -> None:
+        rt = cap.RhythmAudioRuntime(bar=2.0)
+        rt.detector.notes = [cap.Note(10.4, "A", 0.9), cap.Note(18.4, "W", 0.9)]
+        rt.detector.whooshes = [10.0]
+
+        whoosh, notes = rt.round_notes(10.0, round_index=1, bar=2.0)
+        self.assertEqual(whoosh, 10.0)
+        self.assertEqual([n.key for n in notes], ["A"])
+
+        # Round 3's whoosh was masked; extrapolate 2 rounds from the anchor.
+        whoosh, notes = rt.round_notes(18.0, round_index=3, bar=2.0)
+        self.assertAlmostEqual(whoosh, 18.0, delta=1e-6)
+        self.assertEqual([n.key for n in notes], ["W"])
 
 
 if __name__ == "__main__":

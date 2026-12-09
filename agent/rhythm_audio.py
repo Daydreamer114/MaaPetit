@@ -72,11 +72,6 @@ WHOOSH_MIN_GAP = 3.0
 COUNTDOWN_THR = 0.60
 COUNTDOWN_MIN_GAP = 0.20
 
-# Notes are gated generously, then filtered with the visual-measured bar. This keeps
-# the first round of a song from dropping late LISTEN notes when the bar estimate is
-# still the default (or left over from a previous song).
-LISTEN_GATE_SEC = 4.0
-
 RAW_ACCEPT = {"A": 0.55, "W": 0.45, "D": 0.55}
 RAW_FLOOR = 0.40
 HPSS_THR = {"A": 0.55, "W": 0.50, "D": 0.55}
@@ -314,7 +309,7 @@ class RhythmAudioDetector:
                 v = float(ncc[j])
                 t_ref = (int(t * SR) - TEMPLATE_LEN + int(starts[j])) / SR + PRE
                 pv, pt = self._prev[k]
-                if pv >= RAW_FLOOR and v <= pv and self._in_listen(pt):
+                if pv >= RAW_FLOOR and v <= pv:
                     if pv >= RAW_ACCEPT[k]:
                         emitted.extend(self._emit(pt, k, pv, "raw"))
                     else:
@@ -339,9 +334,6 @@ class RhythmAudioDetector:
                 out.extend(self._emit(t_ref, k, score, "hpss"))
         self._pending = still
         return out
-
-    def _in_listen(self, t: float) -> bool:
-        return self.listen_start is not None and self.listen_start <= t < self.listen_start + LISTEN_GATE_SEC
 
     def _emit(self, t_ref: float, key: str, score: float, source: str) -> list[Note]:
         t = t_ref + KEY_TIME_OFFSET[key]

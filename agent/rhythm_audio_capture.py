@@ -461,6 +461,8 @@ class RhythmAudioRuntime:
         self._feed_stop = threading.Event()
         self._feed_thread: threading.Thread | None = None
         self._active = False
+        self._anchor_whoosh: float | None = None
+        self._anchor_round = 0
 
     # ---------------------------------------------------------------- public
     @property
@@ -483,6 +485,8 @@ class RhythmAudioRuntime:
             return False
         self.end_session()
         self.detector.reset()
+        self._anchor_whoosh = None
+        self._anchor_round = 0
         self._active = True
         start_t = time.monotonic() - PREROLL_SEC
         blocks, latest = self.capture.blocks_since(start_t)
@@ -507,25 +511,29 @@ class RhythmAudioRuntime:
             self._feed_thread.join(timeout=2.0)
             self._feed_thread = None
 
-    def round_notes(self, expected_listen: float, tol: float = 1.5,
-                    bar: float | None = None) -> tuple[float, list[Note]]:
-        """Notes of the round whose whoosh best matches the visual LISTEN start.
+    def round_notes(self, expected_listen: float, round_index: int,
+                    tol: float = 1.5, bar: float | None = None) -> tuple[float, list[Note]]:
+        """Notes for the LISTEN bar of ``round_index``.
 
-        Returns ``(whoosh_time, notes)``; ``([], 0.0)`` means the audio did not cover
-        this LISTEN bar and the caller should fall back to vision.
+        Returns ``(whoosh_time, notes)``; ``(0.0, [])`` means the audio has no anchor
+        yet and the caller should leave this round without a chart.
 
-        The newest whoosh is authoritative: notes are only emitted inside the detector's
-        current LISTEN window. A previous round's whoosh is ~2 bars away and fails
-        ``tol``; a late visual start (banner seen mid-bar) is still accepted because the
-        pre-roll already replayed the true whoosh.
+        Whoosh recall is not reliable on every song (some cues are masked by the music),
+        so a detected whoosh is only used when it lands within ``tol`` of the visual
+        LISTEN start. If it is missing, the round start is extrapolated from the last
+        anchored whoosh and the visually measured bar. The detector emits note
+        candidates continuously; this method selects the ones inside the round window.
         """
+        bar = float(self.detector.bar) if bar is None else float(bar)
         whooshes = list(self.detector.whooshes)
-        if not whooshes:
+        if whooshes and abs(whooshes[-1] - expected_listen) <= tol:
+            self._anchor_whoosh = whooshes[-1]
+            self._anchor_round = round_index
+            return self._anchor_whoosh, self.notes_for_whoosh(self._anchor_whoosh, bar=bar)
+        if self._anchor_whoosh is None:
             return 0.0, []
-        whoosh = whooshes[-1]
-        if abs(whoosh - expected_listen) > tol:
-            return 0.0, []
-        return whoosh, self.notes_for_whoosh(whoosh, bar=bar)
+        expected = self._anchor_whoosh + (round_index - self._anchor_round) * 2.0 * bar
+        return expected, self.notes_for_whoosh(expected, bar=bar)
 
     def notes_for_whoosh(self, whoosh: float, bar: float | None = None) -> list[Note]:
         """Notes belonging to ``whoosh``'s LISTEN bar.

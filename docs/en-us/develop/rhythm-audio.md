@@ -30,7 +30,7 @@ WASAPI default render endpoint (shared-mode loopback)
   -> begin_session() replays the last 2.6 s (pre-roll)
   -> detector thread: 300-6000 Hz band-pass -> A/W/D template NCC -> HPSS review for weak notes
   -> whoosh template marks the LISTEN bar start
-  -> at each PLAY transition, take the listen notes of the newest whoosh, filter them with the visually measured bar, and convert to offsets
+  -> at each PLAY transition, use the newest whoosh anchor (or extrapolate from the last anchor plus the visual bar), and filter listen notes with the visually measured bar
   -> reuse the existing t_play + offset + replay_bias scheduler and key thread
 ```
 
@@ -82,7 +82,7 @@ The A template reference sits one sixteenth later than the real sound, so `KEY_T
 - The downbeat is `whoosh + bar / 4`, and the sixteenth grid is `bar / 16`.
 - The default `bar` is 2.181 s. After two whooshes, the detector updates it from the median interval to follow the song tempo.
 - At each PLAY transition, the newest whoosh within 1.5 s of the visual `t_listen` is used, and the visually measured bar (`t_play - t_listen`) filters the listen notes.
-- `reset()` restores the detector's `bar` to its configured default; the note-emission gate is fixed at 4 s so late notes in the first round or a song change are not dropped by a stale bar.
+- `reset()` restores the detector's `bar` to its configured default; note detection no longer depends on a whoosh every round. The whoosh is only an anchor, and a missed whoosh is extrapolated from the last anchor plus the visually measured bar, so the first round, a song change, or a masked whoosh cannot drop notes.
 - A note's offset is `note.t - whoosh`, independent of the absolute capture clock because the whoosh and the notes share one sample counter.
 - Audio and vision key-down times are aligned through `AUDIO_REPLAY_BIAS`. Vision uses `-0.055 s`; audio uses `-0.0175 s`, which is the vision bias plus the roughly 37.5 ms pose-classifier lag.
 - Notes detected during PLAY are inserted by offset and never behind the already-clicked cursor.
@@ -112,7 +112,6 @@ Fallback order:
 | `BAND` | 300-6000 Hz | `rhythm_audio.py` | Detection band-pass |
 | `HOP` | 960 samples (20 ms) | `rhythm_audio.py` | Streaming block size |
 | `DEFAULT_BAR` | 2.181 s | `rhythm_audio.py` | First-round bar, updated from whoosh spacing |
-| `LISTEN_GATE_SEC` | 4.0 s | `rhythm_audio.py` | Note-emission gate; the final chart is filtered by the measured bar |
 | `WHOOSH_MIN_GAP` | 3.0 s | `rhythm_audio.py` | Minimum gap between whooshes |
 | `PREROLL_SEC` | 2.6 s | `rhythm_audio_capture.py` | Buffer tail replayed at session start |
 | `RING_SEC` | 6.0 s | `rhythm_audio_capture.py` | Capture ring length |
@@ -157,10 +156,10 @@ Only the L row is drawn: PLAY-phase audio is noisy in multiplayer or with interf
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-There are 33 tests:
+There are 34 tests:
 
 - `test_rhythm_audio.py`: 12 tests for templates, resampling, HPSS, NCC, round strings, song splitting, and bar reset.
-- `test_rhythm_audio_capture.py`: 6 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, and measured-bar filtering.
+- `test_rhythm_audio_capture.py`: 7 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, measured-bar filtering, and whoosh-missing extrapolation.
 - `test_rhythm_vision.py`: 15 tests for vision parsing, scheduling, audio chart replacement, late-note appending, and audio-only mode.
 
 Offline verification used a 59 s hard-difficulty recording: all 13 of 13 rounds and 47 notes matched the hand-checked chart. The streaming path was checked by playing `whoosh.npy` and `a.npy` through the system output and detecting one whoosh and one A with a raw score of 0.67.

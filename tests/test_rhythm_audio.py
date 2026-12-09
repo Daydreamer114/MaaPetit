@@ -34,15 +34,11 @@ class TestTemplates(unittest.TestCase):
             self.assertEqual(len(det.t48[key]), ra.TEMPLATE_LEN)
         self.assertEqual(len(det.whoosh), int(0.35 * ra.SR))
 
-    def test_reset_restores_bar_and_gate_covers_long_bars(self) -> None:
+    def test_reset_restores_bar(self) -> None:
         det = ra.RhythmAudioDetector(bar=2.0, hpss=False)
         det.bar = 2.8  # simulate a previous song's learned tempo
         det.reset()
         self.assertEqual(det.bar, 2.0)
-        det.listen_start = 0.0
-        self.assertTrue(det._in_listen(3.5))
-        self.assertTrue(det._in_listen(ra.LISTEN_GATE_SEC - 0.1))
-        self.assertFalse(det._in_listen(ra.LISTEN_GATE_SEC + 0.1))
 
 
 class TestDsp(unittest.TestCase):

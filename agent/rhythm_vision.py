@@ -712,7 +712,7 @@ def run_rhythm_session(
                 whoosh_t = round_whoosh
                 det_notes = audio.notes_for_whoosh(round_whoosh, bar=round_bar)
             else:
-                whoosh_t, det_notes = audio.round_notes(t_listen, bar=round_bar)
+                whoosh_t, det_notes = audio.round_notes(t_listen, round_index=rounds, bar=round_bar)
         except Exception:
             return
         if not det_notes:
@@ -886,7 +886,9 @@ def run_rhythm_session(
                         round_bar = None
                         if audio_active:
                             try:
-                                whoosh_t, det_notes = audio.round_notes(t_listen, bar=bar_dur)
+                                whoosh_t, det_notes = audio.round_notes(
+                                    t_listen, round_index=rounds + 1, bar=bar_dur
+                                )
                                 if whoosh_t:
                                     round_whoosh = whoosh_t
                                     round_bar = bar_dur
