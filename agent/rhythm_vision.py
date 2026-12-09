@@ -323,6 +323,29 @@ class RhythmVision:
         return (pose, score)
 
 
+def sanitize_bar_duration(
+    bar_dur: float,
+    history: list[float],
+    audio_beat_period: float | None = None,
+) -> tuple[float, bool]:
+    """Reject a single failed-bar interval and fall back to the stable bar.
+
+    A missed LISTEN/PLAY transition can turn one bar into 2-3 bars. The beat clock
+    (audio mode) or the recent bar median is the reference; the failed interval is
+    replaced instead of polluting ``bar_durations`` and the chart window.
+    """
+    reference = None
+    if audio_beat_period and audio_beat_period > 0.0:
+        reference = audio_beat_period * 4.0
+    elif history:
+        recent = sorted(history[-4:])
+        reference = recent[len(recent) // 2]
+    if reference and reference > 0.0:
+        if not (0.70 * reference <= bar_dur <= 1.40 * reference):
+            return reference, True
+    return bar_dur, False
+
+
 class AudioBannerVision:
     """Minimal vision adapter for the audio-only session.
 
@@ -899,7 +922,19 @@ def run_rhythm_session(
                     t_play = ts
                     phase_entered_at = ts
                     if prev_phase == "LISTEN" and t_listen > 0.0:
-                        bar_dur = ts - t_listen
+                        raw_bar_dur = ts - t_listen
+                        bar_dur, corrected = sanitize_bar_duration(
+                            raw_bar_dur,
+                            bar_durations,
+                            getattr(audio, "beat_period", None) if audio_active else None,
+                        )
+                        if corrected:
+                            t_listen = ts - bar_dur
+                            if log_fn is not None:
+                                log_fn(
+                                    f"节奏挑战：小节间隔异常（{raw_bar_dur:.2f}s），"
+                                    f"按 {bar_dur:.2f}s 处理。"
+                                )
                         if 0.8 <= bar_dur <= 6.0:
                             bar_durations.append(bar_dur)
                         sample_count = len(listen_samples)

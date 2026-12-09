@@ -551,6 +551,23 @@ class TestRhythmSessionAudioChart(unittest.TestCase):
         self.assertTrue(ended)
 
 
+class TestBarOutlierFilter(unittest.TestCase):
+    def test_audio_beat_rejects_failed_bar(self) -> None:
+        value, corrected = rv.sanitize_bar_duration(8.39, [2.80, 2.80], 0.709)
+        self.assertTrue(corrected)
+        self.assertAlmostEqual(value, 2.836, delta=1e-6)
+
+    def test_normal_bar_is_kept(self) -> None:
+        value, corrected = rv.sanitize_bar_duration(2.82, [2.80, 2.80], 0.709)
+        self.assertFalse(corrected)
+        self.assertAlmostEqual(value, 2.82)
+
+    def test_history_fallback_without_audio_beat(self) -> None:
+        value, corrected = rv.sanitize_bar_duration(8.39, [2.80, 2.82, 2.80])
+        self.assertTrue(corrected)
+        self.assertAlmostEqual(value, 2.80)
+
+
 class TestRhythmSessionAudioOnly(unittest.TestCase):
     def test_audio_mode_does_not_record_host_poses_or_fall_back_to_vision(self) -> None:
         clock = [100.0]
