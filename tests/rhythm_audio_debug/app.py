@@ -16,7 +16,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from .analysis import Recording, load_recording
-from .timeline import TimelineView
+from .timeline import DEFAULT_VIEW_ROUNDS, TimelineView
 from .video import FrameSource, fit_frame, to_photo_image
 
 VIDEO_W, VIDEO_H = 960, 540
@@ -24,7 +24,7 @@ VIDEO_W, VIDEO_H = 960, 540
 
 class DebugApp(tk.Tk):
     def __init__(self, video: Path | None, audio: Path | None, ffmpeg: str | None,
-                 bar: float | None) -> None:
+                 bar: float | None, start: float | None = None) -> None:
         super().__init__()
         self.title("MaaPetit · 节奏挑战音频调试")
         self.geometry("1120x820")
@@ -33,6 +33,7 @@ class DebugApp(tk.Tk):
         self.audio_path = audio
         self.ffmpeg = ffmpeg
         self.bar = bar
+        self.start_time = start
         self.recording: Recording | None = None
         self.frames: FrameSource | None = None
         self.playing = False
@@ -54,8 +55,9 @@ class DebugApp(tk.Tk):
     def _build_ui(self) -> None:
         top = tk.Frame(self, bg="#101014")
         top.pack(fill="both", expand=True, padx=8, pady=(8, 0))
-        self.video_label = tk.Label(top, bg="#000000", width=VIDEO_W, height=VIDEO_H)
-        self.video_label.pack()
+        self.video_canvas = tk.Canvas(top, width=VIDEO_W, height=VIDEO_H,
+                                      bg="#000000", highlightthickness=0)
+        self.video_canvas.pack()
 
         transport = tk.Frame(self, bg="#101014")
         transport.pack(fill="x", padx=8, pady=4)
@@ -81,8 +83,15 @@ class DebugApp(tk.Tk):
                  font=("Consolas", 9)).pack(side="left")
         self.phase = tk.DoubleVar(value=0.0)
         tk.Scale(phase_bar, variable=self.phase, from_=-0.15, to=0.15,
-                 resolution=0.005, orient="horizontal", length=260,
+                 resolution=0.005, orient="horizontal", length=220,
                  command=lambda _v: self._on_phase()).pack(side="left", padx=6)
+        tk.Label(phase_bar, text="view rounds", fg="#9a9ab0", bg="#101014",
+                 font=("Consolas", 9)).pack(side="left", padx=(18, 0))
+        self.view_rounds = tk.IntVar(value=DEFAULT_VIEW_ROUNDS)
+        tk.Spinbox(phase_bar, from_=0, to=26, width=4, textvariable=self.view_rounds,
+                   command=self._on_view_rounds).pack(side="left", padx=4)
+        tk.Label(phase_bar, text="0=all", fg="#6c6c80", bg="#101014",
+                 font=("Consolas", 8)).pack(side="left")
 
         self.timeline = TimelineView(self, on_seek=self.seek, height=150)
         self.timeline.pack(fill="x", padx=8, pady=(4, 4))
@@ -121,7 +130,10 @@ class DebugApp(tk.Tk):
                     self.status.configure(text=msg[1])
                     self.progress["value"] = msg[2] * 100
                 elif kind == "loaded":
-                    self._on_loaded(msg[1])
+                    try:
+                        self._on_loaded(msg[1])
+                    except Exception as exc:  # pragma: no cover - shown in the UI
+                        self.status.configure(text=f"加载失败：{exc}")
                 elif kind == "error":
                     self.status.configure(text=f"加载失败：{msg[1]}")
         except queue.Empty:
@@ -134,21 +146,26 @@ class DebugApp(tk.Tk):
         self.duration = min(self.frames.duration, self._audio_duration(rec))
         self.slider.configure(to=max(1e-3, self.duration))
         self.timeline.set_analysis(rec.analysis)
-        start = rec.analysis.rounds[0].listen_start - 0.5 if rec.analysis.rounds else 0.0
-        self.seek(max(0.0, start))
         n = len(rec.analysis.notes)
         self.status.configure(
             text=f"已加载：{rec.video.name} · bar {rec.analysis.bar:.3f}s · "
                  f"{len(rec.analysis.rounds)} rounds · {n} notes · "
-                 f"L={''.join(r.listen_slots for r in rec.analysis.rounds)}"
+                 f"ffmpeg={'yes' if rec.ffmpeg else 'no'}"
         )
+        if self.start_time is not None:
+            start = self.start_time
+        elif rec.analysis.rounds:
+            start = rec.analysis.rounds[0].listen_start - 0.5
+        else:
+            start = 0.0
+        self.seek(max(0.0, start))
 
     @staticmethod
     def _audio_duration(rec: Recording) -> float:
-        import wave
+        from scipy.io import wavfile
 
-        with wave.open(str(rec.audio), "rb") as fh:
-            return fh.getnframes() / float(fh.getframerate())
+        sr, data = wavfile.read(str(rec.audio))
+        return len(data) / float(sr)
 
     # ------------------------------------------------------------- playback
     def toggle_play(self) -> None:
@@ -208,9 +225,10 @@ class DebugApp(tk.Tk):
         notes = [n for n in (rnd.listen_notes if phase == "LISTEN" else rnd.play_notes)
                  if abs(n.t - self.time) < 0.25]
         note_txt = "  ".join(f"{n.key} {n.score:.2f} {n.source}" for n in notes[:3])
+        idx = self.recording.analysis.rounds.index(rnd) + 1
         self.status.configure(
-            text=f"t={self.time:7.2f}s  R{self.recording.analysis.rounds.index(rnd)+1:02d} "
-                 f"{phase}  {note_txt}"
+            text=f"t={self.time:7.2f}s  R{idx:02d} {phase}  "
+                 f"L {rnd.listen_slots.upper()}  P {rnd.play_slots.upper()}   {note_txt}"
         )
 
     def _update_video(self, force: bool = False) -> None:
@@ -226,10 +244,14 @@ class DebugApp(tk.Tk):
         photo = to_photo_image(frame, tk)
         if photo is not None:
             self._photo = photo
-            self.video_label.configure(image=photo)
+            self.video_canvas.delete("all")
+            self.video_canvas.create_image(0, 0, anchor="nw", image=photo)
 
     def _on_phase(self) -> None:
         self.timeline.set_phase(float(self.phase.get()))
+
+    def _on_view_rounds(self) -> None:
+        self.timeline.set_view_rounds(self.view_rounds.get())
 
     def destroy(self) -> None:
         if self.frames:
@@ -247,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audio", type=Path, help="可选：已抽取的 48k mono wav")
     parser.add_argument("--ffmpeg", help="ffmpeg 可执行文件路径")
     parser.add_argument("--bar", type=float, help="强制定小节时长（秒）")
+    parser.add_argument("--start", type=float, help="启动时跳到的秒数")
     parser.add_argument("--check", action="store_true",
                         help="只跑分析并打印 L/P 表，不打开窗口")
     args = parser.parse_args(argv)
@@ -262,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"R{i:02d} L {rnd.listen_slots.upper()}   P {rnd.play_slots.upper()}")
         return 0
 
-    app = DebugApp(args.video, args.audio, args.ffmpeg, args.bar)
+    app = DebugApp(args.video, args.audio, args.ffmpeg, args.bar, args.start)
     if not args.video:
         path = filedialog.askopenfilename(
             title="选择录屏",

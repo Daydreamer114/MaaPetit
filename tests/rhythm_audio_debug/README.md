@@ -37,6 +37,9 @@ python -m tests.rhythm_audio_debug --video ... --ffmpeg "C:/ffmpeg/bin/ffmpeg.ex
 
 # 只跑分析并打印 L/P 表（不开窗口）
 python -m tests.rhythm_audio_debug --check --video "path/to/recording.mp4"
+
+# 直接跳到指定秒数（例如困难局 120.5s）
+python -m tests.rhythm_audio_debug --video ... --start 120.5
 ```
 
 ## 界面
@@ -45,6 +48,7 @@ python -m tests.rhythm_audio_debug --check --video "path/to/recording.mp4"
 - 中间：播放/暂停、上/下一格、进度条、倍速（0.5×/1×/2×）。
 - 下方：L/P 两行时间轴；点击任意位置跳转。
 - `grid phase (s)`：平移 16 分格线（默认 0），用来肉眼确认音符是否落格。
+- `view rounds`：时间轴显示多少个回合（默认 4，0 = 全部）；播放头移出视野会自动跟随。
 - 底部状态栏：当前时间、round、阶段、附近音符的 key/score/source。
 
 ## 缓存

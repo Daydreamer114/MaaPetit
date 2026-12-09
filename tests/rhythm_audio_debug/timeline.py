@@ -3,6 +3,9 @@
 Each round occupies two bars: the LISTEN half is active on the L row and dimmed on the
 P row; the PLAY half is the reverse. Both rows share the same x mapping, so the empty
 half always lines up with the other row's active half.
+
+The view shows a configurable number of rounds around the playhead, so a 13-round run
+does not get squeezed into a few pixels.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ MARGIN_LEFT = 54
 MARGIN_RIGHT = 12
 ROW_H = 44
 ROW_GAP = 10
+DEFAULT_VIEW_ROUNDS = 4
 
 
 class TimelineView(tk.Canvas):
@@ -39,8 +43,9 @@ class TimelineView(tk.Canvas):
         self.analysis: ra.Analysis | None = None
         self.time = 0.0
         self.phase = 0.0
-        self._t0 = 0.0
-        self._t1 = 1.0
+        self.view_rounds = DEFAULT_VIEW_ROUNDS
+        self.view_start = 0.0
+        self.view_span = 1.0
         self.bind("<Configure>", lambda _e: self.redraw())
         self.bind("<Button-1>", self._on_click)
 
@@ -48,28 +53,71 @@ class TimelineView(tk.Canvas):
     def set_analysis(self, analysis: ra.Analysis) -> None:
         self.analysis = analysis
         if analysis.rounds:
-            self._t0 = analysis.rounds[0].listen_start - 0.3
-            self._t1 = analysis.rounds[-1].play_start + analysis.rounds[-1].bar + 0.3
+            self.view_rounds = min(DEFAULT_VIEW_ROUNDS, len(analysis.rounds))
+            self._view_for_time(analysis.rounds[0].listen_start)
         else:
-            self._t0, self._t1 = 0.0, 1.0
+            self.view_start, self.view_span = 0.0, 1.0
         self.redraw()
 
     def set_time(self, t: float, redraw: bool = True) -> None:
         self.time = t
         if redraw:
+            self._follow(t)
             self.redraw()
 
     def set_phase(self, phase: float) -> None:
         self.phase = phase
         self.redraw()
 
+    def set_view_rounds(self, rounds: int) -> None:
+        self.view_rounds = max(0, int(rounds))
+        self._view_for_time(self.time)
+        self.redraw()
+
     def time_to_x(self, t: float) -> float:
         width = max(1, self.winfo_width() - MARGIN_LEFT - MARGIN_RIGHT)
-        return MARGIN_LEFT + (t - self._t0) / max(1e-6, self._t1 - self._t0) * width
+        return MARGIN_LEFT + (t - self.view_start) / max(1e-6, self.view_span) * width
 
     def x_to_time(self, x: float) -> float:
         width = max(1, self.winfo_width() - MARGIN_LEFT - MARGIN_RIGHT)
-        return self._t0 + (x - MARGIN_LEFT) / max(1, width) * (self._t1 - self._t0)
+        return self.view_start + (x - MARGIN_LEFT) / max(1, width) * self.view_span
+
+    # ----------------------------------------------------------------- view
+    def _round_duration(self) -> float:
+        return 2.0 * (self.analysis.bar if self.analysis else 2.181)
+
+    def _view_for_time(self, t: float) -> None:
+        if not self.analysis or not self.analysis.rounds:
+            self.view_start, self.view_span = 0.0, 1.0
+            return
+        rounds = self.analysis.rounds
+        dur = self._round_duration()
+        if self.view_rounds <= 0:
+            self.view_start = rounds[0].listen_start - 0.25
+            self.view_span = rounds[-1].listen_start + dur + 0.35 - self.view_start
+            return
+        idx = 0
+        for i, r in enumerate(rounds):
+            if r.listen_start <= t < r.listen_start + dur:
+                idx = i
+                break
+        else:
+            idx = min(range(len(rounds)), key=lambda i: abs(rounds[i].listen_start - t))
+        self.view_span = dur * self.view_rounds
+        self.view_start = rounds[idx].listen_start - 0.25
+        first = rounds[0].listen_start - 0.25
+        last = rounds[-1].listen_start + dur + 0.35
+        if self.view_span > last - first:
+            self.view_span = last - first
+        self.view_start = min(max(self.view_start, first), last - self.view_span)
+
+    def _follow(self, t: float) -> None:
+        if not self.analysis or not self.analysis.rounds:
+            return
+        lo = self.view_start + self.view_span * 0.05
+        hi = self.view_start + self.view_span * 0.95
+        if t < lo or t > hi or self.view_rounds <= 0:
+            self._view_for_time(t)
 
     # ----------------------------------------------------------------- draw
     def redraw(self) -> None:
@@ -84,33 +132,30 @@ class TimelineView(tk.Canvas):
         self.create_text(6, y_p + ROW_H / 2, anchor="w", text="P", fill=TEXT,
                          font=("Consolas", 12, "bold"))
         for idx, rnd in enumerate(self.analysis.rounds, 1):
+            start = rnd.listen_start
+            end = start + 2 * rnd.bar
+            if end < self.view_start or start > self.view_start + self.view_span:
+                continue
             self._draw_round(rnd, idx, y_l, y_p)
-        # playhead
         x = self.time_to_x(self.time)
-        self.create_line(x, y_l - 8, x, y_p + ROW_H + 8, fill=PLAYHEAD, width=2)
-        for y, label in ((y_l, "listen"), (y_p, "play")):
-            self.create_text(MARGIN_LEFT, y - 6, anchor="w", text=label,
-                             fill="#8a8a99", font=("Consolas", 8))
+        if MARGIN_LEFT - 2 <= x <= self.winfo_width() - MARGIN_RIGHT + 2:
+            self.create_line(x, y_l - 8, x, y_p + ROW_H + 8, fill=PLAYHEAD, width=2)
 
     def _draw_round(self, rnd: ra.Round, idx: int, y_l: int, y_p: int) -> None:
         x0 = self.time_to_x(rnd.listen_start)
         x1 = self.time_to_x(rnd.listen_start + rnd.bar)
         x2 = self.time_to_x(rnd.listen_start + 2 * rnd.bar)
         current = rnd.listen_start <= self.time < rnd.listen_start + 2 * rnd.bar
-        # L row: active listen, dim play
         self.create_rectangle(x0, y_l, x1, y_l + ROW_H, fill=ROW_L, outline="")
         self.create_rectangle(x1, y_l, x2, y_l + ROW_H, fill=DIM, outline="")
-        # P row: dim listen, active play
         self.create_rectangle(x0, y_p, x1, y_p + ROW_H, fill=DIM, outline="")
         self.create_rectangle(x1, y_p, x2, y_p + ROW_H, fill=ROW_P, outline="")
         if current:
             self.create_rectangle(x0, y_l, x2, y_p + ROW_H, outline="#6c6c88", width=1)
         self.create_text(x0 + 4, y_l - 7, anchor="w", text=f"R{idx:02d}",
-                         fill="#9a9ab0", font=("Consolas", 8))
-        # grids (active halves only)
+                         fill="#9a9ab0", font=("Consolas", 9))
         self._draw_grid(rnd, rnd.listen_start, x0, x1, y_l)
         self._draw_grid(rnd, rnd.play_start, x1, x2, y_p)
-        # notes
         for note in rnd.listen_notes:
             self._draw_note(note, y_l)
         for note in rnd.play_notes:
@@ -120,8 +165,7 @@ class TimelineView(tk.Canvas):
         downbeat = start + rnd.bar / 4.0 + self.phase
         step = rnd.bar / 16.0
         for k in range(16):
-            t = downbeat + k * step
-            x = self.time_to_x(t)
+            x = self.time_to_x(downbeat + k * step)
             if x <= xa + 1 or x >= xb - 1:
                 continue
             color = GRID_BEAT if k % 4 == 0 else GRID
@@ -137,4 +181,4 @@ class TimelineView(tk.Canvas):
     # ---------------------------------------------------------------- events
     def _on_click(self, event) -> None:
         if self.on_seek:
-            self.on_seek(max(self._t0, min(self._t1, self.x_to_time(event.x))))
+            self.on_seek(max(0.0, self.x_to_time(event.x)))
