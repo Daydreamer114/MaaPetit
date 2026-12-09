@@ -82,19 +82,36 @@ export const explorationFeatures = [
   },
 ] as const;
 
+export const secondaryExplorationFeatures = [
+  {
+    key: 'AssistRhythmAudio',
+    label: '音频识别',
+    description: '关闭后使用视觉识别，准确性可能降低。',
+    defaultValue: true,
+  },
+] as const;
+
 export type ExplorationFeature = typeof explorationFeatures[number]['key'];
-export type ExplorationSettings = Record<ExplorationFeature, boolean>;
+export type SecondaryExplorationFeature = typeof secondaryExplorationFeatures[number]['key'];
+export type ExplorationOption = ExplorationFeature | SecondaryExplorationFeature;
+export type ExplorationSettings =
+  Record<ExplorationFeature, boolean> & Record<SecondaryExplorationFeature, boolean>;
 export const EXPLORATION_INSTANCE_ID = 'maapetit-exploration';
 
 export function normalizeExplorationSettings(
   saved?: Partial<ExplorationSettings>,
   legacy?: Record<string, OptionValue>,
 ): ExplorationSettings {
-  return Object.fromEntries(explorationFeatures.map(({ key, defaultValue }) => {
+  const base = Object.fromEntries(explorationFeatures.map(({ key, defaultValue }) => {
     const old = legacy?.[key];
     const value = typeof saved?.[key] === 'boolean' ? saved[key]
       : old?.type === 'switch' ? old.value
       : old?.type === 'select' ? old.caseName === 'Yes' : defaultValue;
     return [key, value];
-  })) as ExplorationSettings;
+  }));
+  const secondary = Object.fromEntries(secondaryExplorationFeatures.map(({ key, defaultValue }) => [
+    key,
+    typeof saved?.[key] === 'boolean' ? saved[key] : defaultValue,
+  ]));
+  return { ...base, ...secondary } as ExplorationSettings;
 }

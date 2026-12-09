@@ -1,4 +1,26 @@
-"""Minimal video-editor style debug UI for the rhythm audio detector."""
+"""Minimal video-editor style debug UI for the rhythm audio detector.
+
+Run from the repository root; every argument is optional:
+
+    python -m tests.rhythm_audio_debug
+
+With no arguments the video area itself is a large "点击选择录屏" button; the file
+dialog only opens after clicking it. Loading a video extracts a 48 kHz mono WAV and a
+960x540@30 proxy into ``<video_stem>_rhythm_debug/`` next to the recording.
+
+Command-line parameters (all optional; see ``main``):
+
+    --video PATH    load this recording at startup (skips the picker button)
+    --audio PATH    reuse an already extracted 48 kHz mono WAV
+    --ffmpeg PATH   explicit ffmpeg executable
+    --bar SECONDS   force the bar duration instead of deriving it from whooshes
+    --start SECONDS seek to this position after loading
+    --check         analyze and print the L chart only; no window (requires --video)
+
+Timeline view parameters live in ``timeline.py`` (``DEFAULT_VIEW_ROUNDS``, margins,
+row height); detection thresholds live in ``agent/rhythm_audio.py``.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -45,6 +67,8 @@ class DebugApp(tk.Tk):
         self._photo = None
         self._messages: queue.Queue = queue.Queue()
         self._updating_slider = False
+        self._load_token = 0
+        self.loading = False
 
         self._build_ui()
         self.after(60, self._poll_messages)
@@ -58,9 +82,12 @@ class DebugApp(tk.Tk):
         self.video_canvas = tk.Canvas(top, width=VIDEO_W, height=VIDEO_H,
                                       bg="#000000", highlightthickness=0)
         self.video_canvas.pack()
+        self.video_canvas.bind("<Button-1>", self._on_video_click)
 
         transport = tk.Frame(self, bg="#101014")
         transport.pack(fill="x", padx=8, pady=4)
+        self.open_btn = tk.Button(transport, text="打开视频…", command=self._choose_video)
+        self.open_btn.pack(side="left", padx=(0, 6))
         self.play_btn = tk.Button(transport, text="▶", width=3, command=self.toggle_play)
         self.play_btn.pack(side="left")
         tk.Button(transport, text="⏮", width=3,
@@ -102,30 +129,95 @@ class DebugApp(tk.Tk):
         self.progress = ttk.Progressbar(self, orient="horizontal", mode="determinate")
         self.progress.pack(fill="x", padx=8, pady=(0, 8))
 
+        if not self.video_path:
+            self._show_placeholder("点击选择录屏",
+                                   "支持 MP4 / MKV / MOV · 首次加载会抽取音频并生成代理")
+
+    # ------------------------------------------------------------- picker
+    def _show_placeholder(self, title: str, subtitle: str = "") -> None:
+        self.video_canvas.delete("all")
+        w, h = VIDEO_W, VIDEO_H
+        self.video_canvas.create_rectangle(
+            24, 24, w - 24, h - 24,
+            outline="#3c3c50", width=2, dash=(10, 7), tags="placeholder",
+        )
+        self.video_canvas.create_rectangle(
+            w / 2 - 150, h / 2 - 44, w / 2 + 150, h / 2 + 44,
+            fill="#1c1c26", outline="#55556a", width=1, tags="placeholder",
+        )
+        self.video_canvas.create_text(
+            w / 2, h / 2 - 18, text=title, fill="#e8e8f0",
+            font=("Microsoft YaHei", 17, "bold"), tags="placeholder",
+        )
+        if subtitle:
+            self.video_canvas.create_text(
+                w / 2, h / 2 + 20, text=subtitle, fill="#9a9ab0",
+                font=("Microsoft YaHei", 10), tags="placeholder",
+            )
+        self.video_canvas.configure(cursor="hand2")
+
+    def _on_video_click(self, _event) -> None:
+        if self.loading or self.recording is not None:
+            return
+        self._choose_video()
+
     # ----------------------------------------------------------------- load
+    def _choose_video(self) -> None:
+        path = filedialog.askopenfilename(
+            title="选择录屏",
+            filetypes=[("Video", "*.mp4 *.mkv *.mov *.avi *.webm"), ("All", "*.*")],
+        )
+        if path:
+            self._start_load(Path(path))
+
     def _start_load(self, path: Path) -> None:
+        if self.loading:
+            return
+        self.loading = True
+        self.open_btn.configure(state="disabled")
+        self.play_btn.configure(state="disabled")
+        self.playing = False
+        if self.frames is not None:
+            self.frames.close()
+            self.frames = None
+        self.recording = None
+        self.duration = 0.0
+        self.time = 0.0
+        self._last_frame_t = -1.0
+        self.timeline.clear()
+        self._show_placeholder("正在加载录屏…", path.name)
+        self.slider.configure(to=1.0)
+        self.slider.set(0.0)
+        self.time_label.configure(text="00:00.00 / 00:00.00")
+        self.progress.pack(fill="x", padx=8, pady=(0, 8))
+        self.progress["value"] = 0
+        self._load_token += 1
+        token = self._load_token
         self.status.configure(text=f"加载 {path.name} …")
-        thread = threading.Thread(target=self._load_worker, args=(path,), daemon=True)
+        thread = threading.Thread(target=self._load_worker, args=(path, token), daemon=True)
         thread.start()
 
-    def _load_worker(self, path: Path) -> None:
+    def _load_worker(self, path: Path, token: int) -> None:
         try:
             rec = load_recording(
                 path,
                 audio=self.audio_path,
                 ffmpeg=self.ffmpeg,
                 bar=self.bar,
-                progress=lambda stage, frac: self._messages.put(("progress", stage, frac)),
+                progress=lambda stage, frac: self._messages.put(("progress", stage, frac, token)),
             )
-            self._messages.put(("loaded", rec))
+            self._messages.put(("loaded", rec, token))
         except Exception as exc:  # pragma: no cover - shown in the UI
-            self._messages.put(("error", str(exc)))
+            self._messages.put(("error", str(exc), token))
 
     def _poll_messages(self) -> None:
         try:
             while True:
                 msg = self._messages.get_nowait()
                 kind = msg[0]
+                token = msg[-1]
+                if token != self._load_token:
+                    continue
                 if kind == "progress":
                     self.status.configure(text=msg[1])
                     self.progress["value"] = msg[2] * 100
@@ -134,14 +226,24 @@ class DebugApp(tk.Tk):
                         self._on_loaded(msg[1])
                     except Exception as exc:  # pragma: no cover - shown in the UI
                         self.status.configure(text=f"加载失败：{exc}")
+                        self._load_failed()
                 elif kind == "error":
                     self.status.configure(text=f"加载失败：{msg[1]}")
+                    self._load_failed()
         except queue.Empty:
             pass
         self.after(60, self._poll_messages)
 
+    def _load_failed(self) -> None:
+        self.loading = False
+        self.open_btn.configure(state="normal")
+        self.play_btn.configure(state="normal")
+        self._show_placeholder("加载失败，点击重新选择", "详情见下方状态栏")
+
     def _on_loaded(self, rec: Recording) -> None:
         self.recording = rec
+        self.video_canvas.delete("placeholder")
+        self.video_canvas.configure(cursor="")
         self.frames = FrameSource(rec.proxy)
         self.duration = min(self.frames.duration, self._audio_duration(rec))
         self.slider.configure(to=max(1e-3, self.duration))
@@ -155,6 +257,9 @@ class DebugApp(tk.Tk):
                  f"ffmpeg={'yes' if rec.ffmpeg else 'no'}"
         )
         self.progress.pack_forget()
+        self.loading = False
+        self.open_btn.configure(state="normal")
+        self.play_btn.configure(state="normal")
         if self.start_time is not None:
             start = self.start_time
         elif rec.analysis.rounds:
@@ -273,7 +378,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bar", type=float, help="强制定小节时长（秒）")
     parser.add_argument("--start", type=float, help="启动时跳到的秒数")
     parser.add_argument("--check", action="store_true",
-                        help="只跑分析并打印 L/P 表，不打开窗口")
+                        help="只跑分析并打印 L 表，不打开窗口")
     args = parser.parse_args(argv)
 
     if args.check:
@@ -289,13 +394,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     app = DebugApp(args.video, args.audio, args.ffmpeg, args.bar, args.start)
-    if not args.video:
-        path = filedialog.askopenfilename(
-            title="选择录屏",
-            filetypes=[("Video", "*.mp4 *.mkv *.mov"), ("All", "*.*")],
-        )
-        if path:
-            app._start_load(Path(path))
     app.mainloop()
     return 0
 

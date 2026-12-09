@@ -17,6 +17,18 @@ Pipeline
 
 The module exposes both an offline analyzer (used by the debug UI) and a streaming
 detector (``feed`` + ``service_pending``) for the agent.
+
+Tunables (module constants)
+---------------------------
+- ``SR = 48000`` / ``BAND = (300, 6000)``: capture rate and detection band.
+- ``TEMPLATE_LEN = 0.40 s``, ``HOP = 20 ms``, ``NFFT``: streaming window / step.
+- ``RAW_ACCEPT``: direct-accept NCC per key (A 0.55 / W 0.45 / D 0.55);
+  ``RAW_FLOOR = 0.40`` and ``HPSS_THR`` (A 0.55 / W 0.50 / D 0.55) gate HPSS review.
+- ``WHOOSH_THR = 0.50``, ``WHOOSH_MIN_GAP = 3.0 s``: LISTEN-bar whoosh.
+- ``COUNTDOWN_THR = 0.60``: 3-2-1 count-in beeps (0.45–0.65 s spacing).
+- ``KEY_TIME_OFFSET = {"A": -0.1363, "W": 0.0, "D": 0.0}``: A template reference is one
+  16th late; W/D need no correction.
+- ``DEFAULT_BAR = 2.181 s``; ``RhythmAudioDetector`` updates the bar from whoosh spacing.
 """
 from __future__ import annotations
 
@@ -279,6 +291,10 @@ class RhythmAudioDetector:
             t_whoosh = (int(t * SR) - TEMPLATE_LEN + jw) / SR + WHOOSH_PRE
             pw, _ = self._prev_whoosh
             if pw >= WHOOSH_THR and vw <= pw and (t_whoosh - self.last_whoosh) > WHOOSH_MIN_GAP:
+                if self.last_whoosh > 0.0:
+                    period = t_whoosh - self.last_whoosh
+                    if 2.5 <= period <= 6.5:
+                        self.bar = period / 2.0
                 self.listen_start = t_whoosh
                 self.last_whoosh = t_whoosh
                 self.whooshes.append(t_whoosh)

@@ -846,6 +846,8 @@ class Exploration(Runtime):
         self._tongs_vision = None
         self._bug_vision = None
         self._rhythm_vision = None
+        self._rhythm_audio_on = True
+        self._rhythm_audio = None
         self._cooking_vision = None
         self._collection_vision = None
         self._tool_tab_tpl: np.ndarray | None = None
@@ -1267,6 +1269,7 @@ class Exploration(Runtime):
         auto_catch_on = self._feature_enabled("MaaPetit_Assist_AutoCatch", False)
         auto_bug_on = self._feature_enabled("MaaPetit_Assist_AutoBug", False)
         rhythm_on = self._feature_enabled("MaaPetit_Assist_Rhythm", False)
+        rhythm_audio_on = self._feature_enabled("MaaPetit_Assist_Rhythm_Audio", True)
         cooking_on = self._feature_enabled("MaaPetit_Assist_Cooking", False)
         footprints_on = self._feature_enabled("MaaPetit_Assist_Footprints", False)
         encyclopedia_on = self._feature_enabled("MaaPetit_Assist_Encyclopedia", False)
@@ -1338,10 +1341,31 @@ class Exploration(Runtime):
                 auto_bug_on = False
         if rhythm_on:
             from rhythm_vision import RhythmVision, run_rhythm_session
+            self._rhythm_audio_on = rhythm_audio_on
             self._rhythm_vision = RhythmVision(vertical_scale_fn=lambda: self.capture_vertical_scale)
             if not self._rhythm_vision.ready:
                 self.log("缺少节奏挑战识别模板（resource/image/rhythm/），自动节奏挑战将跳过。")
                 rhythm_on = False
+            elif rhythm_audio_on:
+                try:
+                    from rhythm_audio_capture import RhythmAudioRuntime
+
+                    self._rhythm_audio = RhythmAudioRuntime()
+                    if self._rhythm_audio.start():
+                        self.log(
+                            f"节奏挑战：音频识别已启用（回环采集 {self._rhythm_audio.capture.format.rate}Hz，"
+                            f"{self._rhythm_audio.capture.format.channels}ch）。",
+                            detail=True,
+                        )
+                    else:
+                        self.log(
+                            f"节奏挑战：音频采集不可用（{self._rhythm_audio.error or '未知错误'}），"
+                            "本次使用视觉识别。"
+                        )
+                        self._rhythm_audio = None
+                except Exception as exc:
+                    self.log(f"节奏挑战：音频采集初始化失败（{exc}），本次使用视觉识别。")
+                    self._rhythm_audio = None
         else:
             run_rhythm_session = None
         cook_ctrl = None
@@ -1668,6 +1692,7 @@ class Exploration(Runtime):
                                 initial_phase=b_hit.phase,
                                 initial_frame=frame,
                                 initial_ts=frame_ts,
+                                audio=self._rhythm_audio,
                                 log_fn=lambda msg: self.log(msg, detail=True),
                             )
                             rhythm_dur = round(max(0.0, wall_time.monotonic() - rhythm_t0), 1)
@@ -2434,6 +2459,13 @@ class Exploration(Runtime):
         except TaskStopped:
             return True
         finally:
+            rhythm_audio = getattr(self, "_rhythm_audio", None)
+            if rhythm_audio is not None:
+                try:
+                    rhythm_audio.stop()
+                except Exception:
+                    pass
+                self._rhythm_audio = None
             if assist_fishing_tracker is not None:
                 try:
                     assist_fishing_tracker.finish(

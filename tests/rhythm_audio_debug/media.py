@@ -1,4 +1,12 @@
-"""ffmpeg discovery, audio extraction and video proxy cache for the debug UI."""
+"""ffmpeg discovery, audio extraction and video proxy cache for the debug UI.
+
+Tunables / conventions
+----------------------
+- Audio cache: 48 kHz mono ``pcm_f32le`` -> ``audio_48k_mono.wav``.
+- Proxy: 960x540 @30 fps -> ``proxy_960_30.mp4`` (4K120 source decodes too slowly).
+- Cache dir: ``<video_stem>_rhythm_debug/`` next to the recording.
+- ffmpeg lookup: explicit path -> PATH -> imageio-ffmpeg -> local ``3rd/`` lab build.
+"""
 from __future__ import annotations
 
 import shutil

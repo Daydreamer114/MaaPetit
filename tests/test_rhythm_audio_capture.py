@@ -1,0 +1,75 @@
+"""Offline tests for the WASAPI capture helpers (no audio device needed)."""
+from __future__ import annotations
+
+import ctypes
+import unittest
+
+import numpy as np
+
+from _support import ensure_runtime_stubs
+
+ensure_runtime_stubs()
+
+import rhythm_audio_capture as cap  # noqa: E402
+
+
+class TestWasapiFormat(unittest.TestCase):
+    def test_extensible_float48k_stereo(self) -> None:
+        ext = cap.WAVEFORMATEXTENSIBLE()
+        ext.Format.wFormatTag = cap._WAVE_FORMAT_EXTENSIBLE
+        ext.Format.nChannels = 2
+        ext.Format.nSamplesPerSec = 48000
+        ext.Format.nAvgBytesPerSec = 384000
+        ext.Format.nBlockAlign = 8
+        ext.Format.wBitsPerSample = 32
+        ext.Format.cbSize = 22
+        ext.wValidBitsPerSample = 32
+        ext.dwChannelMask = 3
+        ext.SubFormat = cap.GUID(cap._IID_IAudioCaptureClient)
+        ext.SubFormat.Data1 = cap._KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+
+        fmt = cap.WasapiLoopback()._parse_format(ctypes.c_void_p(ctypes.addressof(ext)))
+        self.assertEqual((fmt.rate, fmt.channels, fmt.bits), (48000, 2, 32))
+        self.assertTrue(fmt.is_float)
+
+    def test_pcm16(self) -> None:
+        ext = cap.WAVEFORMATEXTENSIBLE()
+        ext.Format.wFormatTag = cap._WAVE_FORMAT_PCM
+        ext.Format.nChannels = 1
+        ext.Format.nSamplesPerSec = 44100
+        ext.Format.nBlockAlign = 2
+        ext.Format.wBitsPerSample = 16
+        fmt = cap.WasapiLoopback()._parse_format(ctypes.c_void_p(ctypes.addressof(ext)))
+        self.assertEqual((fmt.rate, fmt.channels, fmt.bits), (44100, 1, 16))
+        self.assertFalse(fmt.is_float)
+
+
+class TestConversion(unittest.TestCase):
+    def test_float32_stereo_to_mono(self) -> None:
+        fmt = cap.CaptureFormat(rate=48000, channels=2, bits=32, is_float=True, block_align=8)
+        data = np.array([[0.5, -0.5], [1.0, 0.0]], dtype=np.float32)
+        mono = cap.WasapiLoopback._to_mono(data.tobytes(), 2, fmt)
+        np.testing.assert_allclose(mono, [0.0, 0.5], atol=1e-7)
+
+    def test_int16_to_float(self) -> None:
+        fmt = cap.CaptureFormat(rate=48000, channels=1, bits=16, is_float=False, block_align=2)
+        data = np.array([0, 16384, -32768], dtype=np.int16)
+        mono = cap.WasapiLoopback._to_mono(data.tobytes(), 3, fmt)
+        np.testing.assert_allclose(mono, [0.0, 0.5, -1.0], atol=1e-7)
+
+    def test_streaming_resample_44100_keeps_1khz(self) -> None:
+        loop = cap.WasapiLoopback()
+        loop._configure_resampler(cap.CaptureFormat(rate=44100, channels=2, bits=32,
+                                                    is_float=True, block_align=8))
+        rate = 44100
+        x = np.sin(2 * np.pi * 1000.0 * np.arange(rate) / rate)
+        parts = [loop._resample(x[i:i + 441], rate) for i in range(0, len(x) - 440, 441)]
+        y = np.concatenate(parts)
+        self.assertAlmostEqual(len(y), 48000, delta=2)
+        spec = np.abs(np.fft.rfft(y * np.hanning(len(y))))
+        peak = np.fft.rfftfreq(len(y), 1 / 48000)[int(np.argmax(spec))]
+        self.assertAlmostEqual(peak, 1000.0, delta=5.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

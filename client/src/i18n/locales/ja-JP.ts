@@ -1328,7 +1328,12 @@ export default {
       AssistRhythm: {
         label: '自動リズムチャレンジ',
         shortLabel: 'リズム',
-        hint: 'アライステージのリズムチャレンジで動きを視覚認識し、ビートに合わせて A/W/D を再生します',
+        hint: 'アライステージのリズムチャレンジで動きを認識し、ビートに合わせて A/W/D を再生します。既定は音声認識で、下のスイッチで視覚認識に切り替えられます',
+      },
+      AssistRhythmAudio: {
+        label: '音声認識',
+        shortLabel: '音声',
+        hint: 'オフにすると視覚認識を使用します。精度が下がる場合があります。',
       },
       AssistCooking: {
         label: '料理アシスト',

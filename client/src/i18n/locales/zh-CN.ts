@@ -1292,7 +1292,12 @@ export default {
       AssistRhythm: {
         label: '自动节奏挑战',
         shortLabel: '节奏',
-        hint: '阿莱舞台节奏挑战中纯视觉识别动作并按拍回放 A/W/D',
+        hint: '阿莱舞台节奏挑战中识别主持人动作并按拍回放 A/W/D；默认音频识别，可关闭下方开关改用视觉',
+      },
+      AssistRhythmAudio: {
+        label: '音频识别',
+        shortLabel: '音频',
+        hint: '关闭后使用视觉识别，准确性可能降低。',
       },
       AssistCooking: {
         label: '辅助做菜',

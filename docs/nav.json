@@ -199,6 +199,15 @@
           }
         },
         {
+          "slug": "develop/rhythm-audio",
+          "file": "develop/rhythm-audio.md",
+          "title": { "zh-cn": "节奏挑战音频识别", "en-us": "Rhythm Challenge Audio Recognition" },
+          "description": {
+            "zh-cn": "WASAPI 回环采集、A/W/D 音效流式检测、谱面生成、视觉兜底与录屏调试 UI。",
+            "en-us": "WASAPI loopback capture, streaming A/W/D sound detection, chart generation, vision fallback, and the recording debug UI."
+          }
+        },
+        {
           "slug": "develop/build",
           "file": "develop/build.md",
           "title": { "zh-cn": "本地构建与打包", "en-us": "Build & Packaging" },

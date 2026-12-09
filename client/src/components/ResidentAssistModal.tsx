@@ -31,6 +31,7 @@ import {
   explorationFeatures,
   type ExplorationCategory,
   type ExplorationFeature,
+  type ExplorationOption,
 } from '@/types/exploration';
 import { SwitchTrack } from './ui/SwitchTrack';
 
@@ -118,7 +119,7 @@ export function ResidentAssistModal({
 
   if (!open) return null;
 
-  const handleToggleFeature = (feature: ExplorationFeature, next: boolean) => {
+  const handleToggleFeature = (feature: ExplorationOption, next: boolean) => {
     const store = useAppStore.getState();
     store.setExplorationFeature(feature, next);
     if (!next && useExplorationStore.getState().enabled) {
@@ -344,8 +345,8 @@ export function ResidentAssistModal({
                     const itemLabel = t(`residentAssist.features.${item.key}.label`);
                     const itemHint = t(`residentAssist.features.${item.key}.hint`);
                     return (
+                      <div key={item.key} className="flex flex-col gap-1.5">
                       <label
-                        key={item.key}
                         className={clsx(
                           'relative flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3 transition-colors',
                           checked
@@ -395,6 +396,39 @@ export function ResidentAssistModal({
                           <SwitchTrack checked={checked} />
                         </div>
                       </label>
+                      {item.key === 'AssistRhythm' && (
+                        <label
+                          className={clsx(
+                            'ml-3 flex items-start justify-between gap-3 rounded-xl border border-border/60 bg-bg-secondary/60 px-3 py-2 transition-colors',
+                            checked
+                              ? 'cursor-pointer hover:border-border-strong'
+                              : 'cursor-not-allowed opacity-60',
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-semibold text-text-primary">
+                              {t('residentAssist.features.AssistRhythmAudio.label')}
+                            </div>
+                            <p className="mt-0.5 text-[11px] leading-relaxed text-text-secondary">
+                              {t('residentAssist.features.AssistRhythmAudio.hint')}
+                            </p>
+                          </div>
+                          <div className="shrink-0 pt-0.5">
+                            <input
+                              type="checkbox"
+                              role="switch"
+                              className="peer sr-only"
+                              disabled={!checked}
+                              checked={!!explorationSettings.AssistRhythmAudio}
+                              onChange={(event) =>
+                                handleToggleFeature('AssistRhythmAudio', event.target.checked)
+                              }
+                            />
+                            <SwitchTrack checked={!!explorationSettings.AssistRhythmAudio} />
+                          </div>
+                        </label>
+                      )}
+                      </div>
                     );
                   })}
                 </div>

@@ -1291,7 +1291,12 @@ export default {
       AssistRhythm: {
         label: '自動節奏挑戰',
         shortLabel: '節奏',
-        hint: '阿萊舞台節奏挑戰中純視覺辨識動作並依節拍重播 A/W/D',
+        hint: '阿萊舞台節奏挑戰中辨識主持人動作並依節拍重播 A/W/D；預設音訊辨識，可關閉下方開關改用視覺',
+      },
+      AssistRhythmAudio: {
+        label: '音訊識別',
+        shortLabel: '音訊',
+        hint: '關閉後使用視覺辨識，準確性可能降低。',
       },
       AssistCooking: {
         label: '輔助做菜',

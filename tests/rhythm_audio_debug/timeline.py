@@ -6,6 +6,12 @@ The P row was removed: play-phase audio is noisy and is not used for the chart.
 
 The view shows a configurable number of rounds around the playhead so a long recording
 does not get squeezed into a few pixels.
+
+Tunables
+--------
+- ``DEFAULT_VIEW_ROUNDS = 4`` (0 = show all rounds).
+- ``MARGIN_LEFT / MARGIN_RIGHT`` and ``ROW_H``: geometry.
+- ``COLORS`` / ``GRID`` / ``PLAYHEAD``: drawing colours.
 """
 from __future__ import annotations
 
@@ -48,6 +54,12 @@ class TimelineView(tk.Canvas):
         self.bind("<Button-1>", self._on_click)
 
     # ------------------------------------------------------------------ API
+    def clear(self) -> None:
+        self.analysis = None
+        self.view_start, self.view_span = 0.0, 1.0
+        self.time = 0.0
+        self.redraw()
+
     def set_analysis(self, analysis: ra.Analysis) -> None:
         self.analysis = analysis
         if analysis.rounds:

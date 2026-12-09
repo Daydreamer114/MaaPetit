@@ -19,7 +19,7 @@
 docs/
 ├── README.md                              # 双语文档总入口与目录树
 ├── nav.json                               # 文档站与 MCP 共用的单一导航数据源
-├── images/                                # 中英文档共用的界面与工作台截图
+├── images/                                # 中英文档共用的界面、工作台与节奏音频图
 ├── manual.md                              # 旧版中文单页手册兼容索引
 ├── manual.en.md                           # 旧版英文单页手册兼容索引
 ├── zh-cn/                                 # 简体中文文档
@@ -46,6 +46,7 @@ docs/
 │   └── develop/                           # 开发文档
 │       ├── README.md                      # 开发者导览
 │       ├── architecture.md                # 系统架构
+│       ├── rhythm-audio.md                # 节奏挑战音频识别
 │       ├── build.md                       # 本地构建与打包
 │       ├── custom-agent.md                # Agent 扩展开发
 │       ├── testing-and-ci.md              # 测试、CI 与发布

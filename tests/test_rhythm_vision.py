@@ -12,7 +12,8 @@ from _support import ensure_runtime_stubs
 ensure_runtime_stubs()
 
 import rhythm_vision as rv  # noqa: E402
-from game_view import DisplayProfile, require_game_frame
+from game_view import DisplayProfile, require_game_frame  # noqa: E402
+from rhythm_audio import Note as AudioNote  # noqa: E402
 
 
 def _make_samples(
@@ -432,6 +433,117 @@ class TestRhythmSessionScheduler(unittest.TestCase):
         for _, t_d in downs:
             for cap_t in capture_times_in_play:
                 self.assertFalse(0.0 < (t_d - cap_t) < rv.PLAY_CAPTURE_LOCKOUT_SEC)
+
+
+class TestRhythmSessionAudioChart(unittest.TestCase):
+    def test_audio_round_notes_replace_vision_chart_and_match_audio_bias(self) -> None:
+        clock = [100.0]
+        key_events: list[tuple[str, int, float]] = []
+        ended: list[bool] = []
+
+        class FakeJob:
+            def __init__(self, succeeded: bool = True):
+                self.succeeded = succeeded
+
+            def wait(self):
+                return self
+
+        class FakeController:
+            def post_key_down(self, vk: int):
+                key_events.append(("down", vk, clock[0]))
+                return FakeJob(True)
+
+            def post_key_up(self, vk: int):
+                key_events.append(("up", vk, clock[0]))
+                return FakeJob(True)
+
+        class FakeAdapter:
+            capture_requires_foreground = False
+
+            def window_alive(self) -> bool:
+                return True
+
+            def foreground(self) -> bool:
+                return True
+
+            def capturable(self) -> bool:
+                return True
+
+        class FakeVision:
+            def detect_banner_fast(self, frame):
+                return frame["phase"]
+
+            def extract_host_crop(self, frame):
+                return np.zeros((198, 158, 3), dtype=np.uint8)
+
+            def classify_host_crop_detail(self, crop):
+                # Vision would read an A here; audio must win and produce W/D instead.
+                return "A", 0.95, 0.40
+
+        class FakeAudio:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def begin_session(self) -> bool:
+                return True
+
+            def end_session(self) -> None:
+                ended.append(True)
+
+            def round_notes(self, expected_listen: float):
+                return 100.0, self.notes_for_whoosh(100.0)
+
+            def notes_for_whoosh(self, whoosh: float):
+                # The last note is still being resolved after PLAY starts; the session
+                # must append it while the bar runs instead of freezing the first chart.
+                self.calls += 1
+                notes = [AudioNote(100.4, "W", 0.90)]
+                if self.calls >= 2:
+                    notes.append(AudioNote(100.6, "D", 0.90))
+                return notes
+
+        fake_audio = FakeAudio()
+
+        def fake_capture():
+            clock[0] += 0.016
+            if clock[0] < 101.60:
+                return {"phase": "LISTEN"}
+            if clock[0] < 103.20:
+                return {"phase": "PLAY"}
+            return {"phase": None}
+
+        def fake_sleep(sec: float) -> bool:
+            clock[0] += max(0.0, float(sec))
+            return True
+
+        orig_motion = rv._compute_fps_invariant_motion
+        rv._compute_fps_invariant_motion = lambda hist, ts, crop: 5.0
+        try:
+            res = rv.run_rhythm_session(
+                FakeAdapter(),
+                FakeController(),
+                FakeVision(),
+                capture_frame=fake_capture,
+                sleep_fn=fake_sleep,
+                is_stopped=lambda: False,
+                now_fn=lambda: clock[0],
+                initial_phase="LISTEN",
+                initial_frame={"phase": "LISTEN"},
+                initial_ts=100.0,
+                replay_bias=rv.DEFAULT_REPLAY_BIAS,
+                audio=fake_audio,
+            )
+        finally:
+            rv._compute_fps_invariant_motion = orig_motion
+
+        self.assertEqual(res.outcome, "completed")
+        self.assertEqual(res.rounds, 1)
+        self.assertEqual(res.notes_played, 2)
+        downs = [(vk, ts) for kind, vk, ts in key_events if kind == "down"]
+        self.assertEqual([vk for vk, _ in downs], [ord("W"), ord("D")])
+        self.assertAlmostEqual(downs[0][1], 101.60 + 0.40 + rv.AUDIO_REPLAY_BIAS, delta=0.03)
+        self.assertAlmostEqual(downs[1][1], 101.60 + 0.60 + rv.AUDIO_REPLAY_BIAS, delta=0.03)
+        self.assertTrue(ended)
 
 
 if __name__ == "__main__":

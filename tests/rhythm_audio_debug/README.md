@@ -1,6 +1,6 @@
 # 节奏挑战音频调试 UI
 
-用一段录屏回放，把 `agent/rhythm_audio.py` 的检出结果按 **L / P** 两行画在同一条时间轴上，方便逐格核对音频模块。
+用一段录屏回放，把 `agent/rhythm_audio.py` 的检出结果画在 **L** 行上，方便逐格核对音频模块。
 
 ```
 时间轴 ──────────────────────────────────────────────────────►
@@ -25,8 +25,13 @@ L 行    | ██ 音符 ██ |   (空)   |        | ██ 音符 ██ |   
 
 ## 用法
 
+在仓库根目录执行；**不带任何参数也能启动**：
+
 ```bash
-# 打开录屏（自动抽音频 + 生成代理，缓存在视频旁边）
+# 完全无参：不会弹文件框，视频区域就是「点击选择录屏」大按钮
+python -m tests.rhythm_audio_debug
+
+# 直接打开指定录屏（自动抽音频 + 生成代理，缓存在视频旁边）
 python -m tests.rhythm_audio_debug --video "path/to/recording.mp4"
 
 # 已经抽过音频时直接复用
@@ -35,18 +40,30 @@ python -m tests.rhythm_audio_debug --video "path/to/recording.mp4" --audio "path
 # 指定 ffmpeg
 python -m tests.rhythm_audio_debug --video ... --ffmpeg "C:/ffmpeg/bin/ffmpeg.exe"
 
-# 只跑分析并打印 L/P 表（不开窗口）
+# 只跑分析并打印 L 表（不开窗口）
 python -m tests.rhythm_audio_debug --check --video "path/to/recording.mp4"
 
 # 直接跳到指定秒数（例如困难局 120.5s）
 python -m tests.rhythm_audio_debug --video ... --start 120.5
 ```
 
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--video` | 无 | 启动即加载该录屏；省略则显示大按钮，点击后再选文件 |
+| `--audio` | 自动抽取 | 复用已抽好的 48k mono WAV |
+| `--ffmpeg` | 自动查找 | 显式指定 ffmpeg；查找顺序 PATH → `3rd/` 便携版 → `imageio-ffmpeg` |
+| `--bar` | 自动 | 强制小节时长（秒）；默认由 whoosh 间隔推算 |
+| `--start` | 第一轮前 0.5s | 加载后跳到的秒数 |
+| `--check` | 关闭 | 只分析并打印 L 表，不开窗口；必须配合 `--video` |
+
+启动参数和默认值也写在 `app.py` 顶部的模块 docstring 里；可视参数在 `timeline.py`
+（`DEFAULT_VIEW_ROUNDS`、边距、行高），检测阈值在 `agent/rhythm_audio.py`。
+
 ## 界面
 
-- 顶部：视频画面。
-- 中间：播放/暂停、上/下一格、进度条、倍速（0.5×/1×/2×）。
-- 下方：L/P 两行时间轴；点击任意位置跳转。
+- 顶部：视频画面；还没选视频时整个区域就是「点击选择录屏」大按钮，选中并加载后按钮消失。
+- 中间：「打开视频…」（随时切换）、播放/暂停、上/下一格、进度条、倍速（0.5×/1×/2×）。
+- 下方：L 行时间轴；点击任意位置跳转。
 - `grid phase (s)`：平移 16 分格线（默认 0），用来肉眼确认音符是否落格。
 - `view rounds`：时间轴显示多少个回合（默认 4，0 = 全部）；播放头移出视野会自动跟随。
 - 底部状态栏：当前时间、round、阶段、附近音符的 key/score/source。

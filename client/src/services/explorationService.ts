@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
-import { EXPLORATION_INSTANCE_ID as instanceId, explorationFeatures } from '@/types/exploration';
+import { EXPLORATION_INSTANCE_ID as instanceId, explorationFeatures, secondaryExplorationFeatures } from '@/types/exploration';
 import { normalizeAgentConfigs, type SelectedTask } from '@/types/interface';
 import { buildDesktopWindowControllerConfig, getDesktopWindowFilters } from '@/utils/controller';
 import { computeResourcePaths } from '@/utils/resourcePath';
@@ -112,7 +112,7 @@ async function reconcile() {
     if (!useExplorationStore.getState().enabled || dailyBusy() || revision !== currentRevision) throw new Superseded();
   };
   check();
-  if (!Object.values(state.explorationSettings).some(Boolean)) throw new Error(i18n.t('residentAssist.error.noFeatureEnabled'));
+  if (!explorationFeatures.some(({ key }) => state.explorationSettings[key])) throw new Error(i18n.t('residentAssist.error.noFeatureEnabled'));
   const pi = state.projectInterface;
   const controller = pi?.controller.find((item) => item.type === 'Win32');
   const resource = pi?.resource[0];
@@ -158,10 +158,14 @@ async function reconcile() {
   const assistTaskLabel = i18n.t('residentAssist.taskName');
   const task: SelectedTask = {
     id: instanceId, taskName: 'exploration', enabled: true, expanded: false,
-    optionValues: Object.fromEntries(explorationFeatures.map(({ key }) => [key, { type: 'switch', value: state.explorationSettings[key] }])),
+    optionValues: Object.fromEntries([
+      ...explorationFeatures.map(({ key }) => [key, { type: 'switch', value: state.explorationSettings[key] }]),
+      ...secondaryExplorationFeatures.map(({ key }) => [key, { type: 'switch', value: state.explorationSettings[key] }]),
+    ]),
   };
   const runtimeInterface = { ...pi, task: [...pi.task, {
-    name: 'exploration', label: assistTaskLabel, entry: 'MaaPetit_Exploration', option: explorationFeatures.map(({ key }) => key),
+    name: 'exploration', label: assistTaskLabel, entry: 'MaaPetit_Exploration',
+    option: [...explorationFeatures.map(({ key }) => key), ...secondaryExplorationFeatures.map(({ key }) => key)],
   }] };
   const envs = buildPiEnvVars({
     projectInterface: pi, controllerName: controller.name, resourceName: resource.name,

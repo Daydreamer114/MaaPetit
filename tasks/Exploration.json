@@ -390,6 +390,36 @@
         }
       ]
     },
+    "AssistRhythmAudio": {
+      "type": "switch",
+      "label": "$option.AssistRhythmAudio.label",
+      "description": "$option.AssistRhythmAudio.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_Assist_Rhythm_Audio": {
+              "custom_action_param": {
+                "value": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_Assist_Rhythm_Audio": {
+              "custom_action_param": {
+                "value": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "AssistCooking": {
       "type": "switch",
       "label": "$option.AssistCooking.label",

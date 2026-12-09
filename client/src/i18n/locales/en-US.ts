@@ -1327,7 +1327,12 @@ export default {
       AssistRhythm: {
         label: 'Auto-Rhythm Challenge',
         shortLabel: 'Rhythm',
-        hint: 'Visually reads Alai Stage Rhythm Challenge moves and replays A/W/D on beat',
+        hint: 'Reads Alai Stage Rhythm Challenge moves and replays A/W/D on beat; audio recognition is on by default, disable it below for vision',
+      },
+      AssistRhythmAudio: {
+        label: 'Audio recognition',
+        shortLabel: 'Audio',
+        hint: 'Turn off to use visual recognition; accuracy may be lower.',
       },
       AssistCooking: {
         label: 'Cooking Assist',
