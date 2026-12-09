@@ -130,6 +130,17 @@ class TestRuntimeRoundNotes(unittest.TestCase):
         self.assertEqual([n.key for n in notes], ["A"])
         self.assertAlmostEqual(notes[0].t, 12.8 + 2 * 0.7, delta=1e-9)
 
+    def test_banner_frame_drives_phases_without_screen_capture(self) -> None:
+        rt = cap.RhythmAudioRuntime(bar=2.0)
+        rt.initial_ts = 10.0
+        rt.beat_period = 0.5
+        rt.detector.whooshes = [10.0]
+        rt.detector.bar = 2.0
+
+        self.assertEqual(rt.banner_frame(10.0), {"phase": "LISTEN"})
+        self.assertEqual(rt.banner_frame(12.0), {"phase": "PLAY"})
+        self.assertIsNone(rt.banner_frame(14.0))
+
 
 if __name__ == "__main__":
     unittest.main()

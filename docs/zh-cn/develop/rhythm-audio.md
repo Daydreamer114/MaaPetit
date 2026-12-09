@@ -1,6 +1,6 @@
 # 节奏挑战音频识别
 
-MaaPetit 的「自动节奏挑战」默认使用游戏音频识别主持人示范动作，不再只依赖屏幕姿态。音频链路负责 LISTEN 段的谱面解析；开启音频后不再跑视觉姿态识别，也不做单轮视觉谱面兜底，banner 只作为 LISTEN / PLAY 的相位时钟。关闭音频开关时才回到原有的视觉识别。
+MaaPetit 的「自动节奏挑战」默认使用游戏音频识别主持人示范动作，不再只依赖屏幕姿态。音频链路负责 LISTEN 段的谱面解析；开启音频后不再跑视觉姿态识别，也不做单轮视觉谱面兜底。进入挑战时只读一次屏幕 banner 作为入口，session 内不再截屏；LISTEN/PLAY 由 whoosh + 拍子时钟驱动，banner 不再逐帧匹配。关闭音频开关时才回到原有的视觉识别。
 
 ## 适用范围
 
@@ -31,7 +31,8 @@ WASAPI 默认渲染端点（共享模式 loopback）
   -> 检测线程：300-6000 Hz 带通 -> A/W/D 模板 NCC -> 弱音 HPSS 复核
   -> 3-2-1 beep 给出 beat_period 与 beat_zero（拍子时钟）
   -> whoosh 模板标记 LISTEN 小节起点
-  -> 每个 PLAY 开始时取最新 whoosh 锚点（缺失时按上一个锚点 + 视觉 bar 外推），用视觉实测 bar 过滤 listen 音符并吸附到拍子网格（每拍 4 格）
+  -> 外层只读一次 banner 进入；session 内不再截屏，whoosh/bar 驱动 LISTEN/PLAY
+  -> 每个 PLAY 开始时取最新 whoosh 锚点（缺失时按上一个锚点 + 视觉 bar 外推），用实测 bar 过滤 listen 音符并吸附到拍子网格（每拍 4 格）
   -> 沿用原有 t_play + offset + replay_bias 调度与按键线程
 ```
 
@@ -163,10 +164,10 @@ python -m tests.rhythm_audio_debug
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-当前共 39 项测试：
+当前共 40 项测试：
 
 - `test_rhythm_audio.py`：模板、重采样、HPSS、NCC、回合字符串、曲目切分、bar 重置、3-2-1 拍子时钟与动态格数等 15 项。
-- `test_rhythm_audio_capture.py`：格式解析、PCM/浮点转换、44.1 kHz 流式重采样、实测 bar 过滤、whoosh 缺失外推、格点去重与拍子重锚等 9 项。
+- `test_rhythm_audio_capture.py`：格式解析、PCM/浮点转换、44.1 kHz 流式重采样、实测 bar 过滤、whoosh 缺失外推、格点去重、拍子重锚与无截屏 banner 相位等 10 项。
 - `test_rhythm_vision.py`：视觉解析、调度、音频谱面替换/晚到音符补入与音频独占模式等 15 项。
 
 离线验证使用困难局 59 s 录屏，谱面 13/13 回合、47 个音符与手工核对表逐格一致。流式链路另用系统回放 `whoosh.npy` 和 `a.npy` 验证，检测到 1 个 whoosh 和 1 个 A，原始分数 0.67。
@@ -180,7 +181,8 @@ python -m unittest discover -s tests -p "test_rhythm_*.py"
 - 3-2-1 必须落在采集环形缓冲内；中途进场没有倒数时退回 `bar / 4` 的旧网格，精度会下降。
 - 4/2 那首只是小节更短，`beats = round(bar / beat_period)` 会自然得到更少的拍/小节，不需要单独拍号表。
 - 6/8 暂不支持：它的拍是附点四分，每拍 3 格，需要 `BEAT_SUBDIVISIONS = 3` 和不同的拍的相位；短时间不做。
-- 音频模式下谱面完全来自音频，banner 只作为相位时钟；关闭音频开关或不希望使用音频时走原有视觉链路。
+- 进入挑战仍需要一次视觉 banner；进入后的 session 不截屏，LISTEN/PLAY 和结束都由 whoosh/拍子时钟驱动，结束后主循环继续其它辅助。
+- 音频模式下谱面完全来自音频，banner 只用于入口；关闭音频开关或不希望使用音频时走原有视觉链路。
 - 如果日志出现「音频采集不可用」或「使用视觉识别」，先检查系统默认输出设备、游戏是否静音，以及 MXU 的「音频识别」开关是否开启。
 
 ## 源码索引

@@ -476,6 +476,8 @@ class RhythmAudioRuntime:
         self._anchor_round = 0
         self.beat_period: float | None = None
         self.beat_zero: float | None = None
+        self.initial_ts: float | None = None
+        self._clock_offset: float | None = None
 
     # ---------------------------------------------------------------- public
     @property
@@ -502,6 +504,7 @@ class RhythmAudioRuntime:
         self._anchor_round = 0
         self.beat_period = None
         self.beat_zero = None
+        self._clock_offset = None
         count_blocks, _ = self.capture.blocks_since(time.monotonic() - COUNTDOWN_WINDOW_SEC)
         if count_blocks:
             count_audio = np.concatenate([block for _, _, block in count_blocks])
@@ -597,6 +600,36 @@ class RhythmAudioRuntime:
         beats = max(1, int(round(bar / self.beat_period)))
         self.beat_period = bar / beats
         self.beat_zero = self.detector.whooshes[-1]
+
+    def banner_frame(self, now: float) -> dict | None:
+        """Synthetic banner phase for the audio-only session (no screen capture).
+
+        The first detected whoosh is aligned to ``initial_ts`` (the entry frame time),
+        then LISTEN/PLAY are derived from that whoosh and the bar. Returns a tiny dict
+        with only ``phase``; the vision adapter reads it like a banner detection.
+        """
+        whooshes = list(self.detector.whooshes)
+        if not whooshes:
+            return None
+        if self._clock_offset is None:
+            base = self.initial_ts if self.initial_ts is not None else now
+            self._clock_offset = base - whooshes[0]
+        t = now - self._clock_offset
+        before = [w for w in whooshes if w <= t + 0.05]
+        if not before:
+            return None
+        whoosh = before[-1]
+        if len(whooshes) >= 2:
+            bar = float(self.detector.bar)
+        elif self.beat_period is not None:
+            bar = self.beat_period * 4.0
+        else:
+            bar = DEFAULT_BAR
+        if t < whoosh + bar:
+            return {"phase": "LISTEN"}
+        if t < whoosh + 2.0 * bar:
+            return {"phase": "PLAY"}
+        return None
 
     # --------------------------------------------------------------- feeder
     def _feed_loop(self, initial: list[tuple[int, float, np.ndarray]], latest: int) -> None:

@@ -323,6 +323,17 @@ class RhythmVision:
         return (pose, score)
 
 
+class AudioBannerVision:
+    """Minimal vision adapter for the audio-only session.
+
+    ``capture_frame`` returns ``{"phase": ...}`` from the whoosh clock, so the session
+    loop keeps its banner state machine without touching the screen.
+    """
+
+    def detect_banner_fast(self, frame) -> str | None:
+        return (frame or {}).get("phase")
+
+
 def parse_listen_notes(
     samples: list[HostSample],
     t_listen: float,

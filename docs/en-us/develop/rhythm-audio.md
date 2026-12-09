@@ -1,6 +1,6 @@
 # Rhythm Challenge Audio Recognition
 
-MaaPetit's auto rhythm challenge uses the game's audio to read the host's demonstration instead of relying only on screen poses. The audio path builds the LISTEN-bar chart; with audio enabled, pose recognition and per-round vision-chart fallback are disabled, and the banner is only the LISTEN/PLAY phase clock. Turning the audio switch off restores the original vision-only behavior.
+MaaPetit's auto rhythm challenge uses the game's audio to read the host's demonstration instead of relying only on screen poses. The audio path builds the LISTEN-bar chart; with audio enabled, pose recognition and per-round vision-chart fallback are disabled. Only one entry banner is read from the screen; the session itself captures no frames, and LISTEN/PLAY are driven by the whoosh and beat clock. Turning the audio switch off restores the original vision-only behavior.
 
 ## Scope
 
@@ -31,7 +31,8 @@ WASAPI default render endpoint (shared-mode loopback)
   -> detector thread: 300-6000 Hz band-pass -> A/W/D template NCC -> HPSS review for weak notes
   -> the 3-2-1 beeps provide beat_period and beat_zero (the beat clock)
   -> whoosh template marks the LISTEN bar start
-  -> at each PLAY transition, use the newest whoosh anchor (or extrapolate from the last anchor plus the visual bar), filter listen notes with the visually measured bar, and snap them to the beat grid (4 slots per beat)
+  -> the outer loop reads one entry banner; the session captures no frames and the whoosh/bar drives LISTEN/PLAY
+  -> at each PLAY transition, use the newest whoosh anchor (or extrapolate from the last anchor plus the measured bar), filter listen notes with the measured bar, and snap them to the beat grid (4 slots per beat)
   -> reuse the existing t_play + offset + replay_bias scheduler and key thread
 ```
 
@@ -163,10 +164,10 @@ Only the L row is drawn: PLAY-phase audio is noisy in multiplayer or with interf
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-There are 39 tests:
+There are 40 tests:
 
 - `test_rhythm_audio.py`: 15 tests for templates, resampling, HPSS, NCC, round strings, song splitting, bar reset, the 3-2-1 beat clock, and dynamic slot counts.
-- `test_rhythm_audio_capture.py`: 9 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, measured-bar filtering, whoosh-missing extrapolation, slot deduplication, and beat re-anchoring.
+- `test_rhythm_audio_capture.py`: 10 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, measured-bar filtering, whoosh-missing extrapolation, slot deduplication, beat re-anchoring, and the capture-free banner phase.
 - `test_rhythm_vision.py`: 15 tests for vision parsing, scheduling, audio chart replacement, late-note appending, and audio-only mode.
 
 Offline verification used a 59 s hard-difficulty recording: all 13 of 13 rounds and 47 notes matched the hand-checked chart. The streaming path was checked by playing `whoosh.npy` and `a.npy` through the system output and detecting one whoosh and one A with a raw score of 0.67.
@@ -180,7 +181,8 @@ Offline verification used a 59 s hard-difficulty recording: all 13 of 13 rounds 
 - The 3-2-1 must be inside the capture ring; a mid-song start without a count-in falls back to the old `bar / 4` grid with lower accuracy.
 - The 4/2 song only has shorter bars; `beats = round(bar / beat_period)` naturally yields fewer beats per bar, so no signature table is needed.
 - 6/8 is not supported yet: its beat is a dotted quarter with 3 slots per beat, which needs `BEAT_SUBDIVISIONS = 3` and a different phase.
-- In audio mode the chart comes entirely from audio and the banner is only the phase clock. Turning the audio switch off uses the original vision path.
+- Entering the challenge still needs one vision banner; the session then captures no frames, LISTEN/PLAY and the end are driven by the whoosh/beat clock, and the main loop resumes the other assists afterwards.
+- In audio mode the chart comes entirely from audio and the banner is only the entry cue. Turning the audio switch off uses the original vision path.
 - If the log reports unavailable capture or a vision fallback, check the default output device, whether the game is muted, and whether the MXU audio switch is on.
 
 ## Source Index

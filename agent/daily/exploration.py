@@ -1340,7 +1340,7 @@ class Exploration(Runtime):
                 self.log("缺少捕虫识别模板（resource/image/exploration/bug_catch_icon.png），自动捕虫将跳过。")
                 auto_bug_on = False
         if rhythm_on:
-            from rhythm_vision import RhythmVision, run_rhythm_session
+            from rhythm_vision import AudioBannerVision, RhythmVision, run_rhythm_session
             self._rhythm_audio_on = rhythm_audio_on
             self._rhythm_vision = RhythmVision(vertical_scale_fn=lambda: self.capture_vertical_scale)
             if not self._rhythm_vision.ready:
@@ -1681,16 +1681,26 @@ class Exploration(Runtime):
                                 detail=True,
                             )
                             rhythm_t0 = wall_time.monotonic()
+                            audio_runtime = self._rhythm_audio
+                            if audio_runtime is not None:
+                                audio_runtime.initial_ts = frame_ts
+                                session_vision = AudioBannerVision()
+                                session_capture = lambda: audio_runtime.banner_frame(wall_time.monotonic())
+                                session_initial_frame = None
+                            else:
+                                session_vision = self._rhythm_vision
+                                session_capture = self._capture_assist
+                                session_initial_frame = frame
                             result = run_rhythm_session(
                                 adapter,
                                 self.controller,
-                                self._rhythm_vision,
-                                capture_frame=self._capture_assist,
+                                session_vision,
+                                capture_frame=session_capture,
                                 sleep_fn=self._assist_pause,
                                 is_stopped=lambda: self.stopped,
                                 now_fn=wall_time.monotonic,
                                 initial_phase=b_hit.phase,
-                                initial_frame=frame,
+                                initial_frame=session_initial_frame,
                                 initial_ts=frame_ts,
                                 audio=self._rhythm_audio,
                                 log_fn=lambda msg: self.log(msg, detail=True),
