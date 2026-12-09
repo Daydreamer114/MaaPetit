@@ -1,0 +1,4 @@
+# Debug UI only (not shipped with the agent). ffmpeg is required to extract the
+# recording's audio and to build the 960x540@30 preview proxy. Install either a
+# system ffmpeg (winget install Gyan.FFmpeg) or the bundled wheel below:
+imageio-ffmpeg>=0.4.9
