@@ -565,6 +565,7 @@ class RhythmAudioRuntime:
         measured LISTEN duration for the current round.
         """
         bar = float(self.detector.bar) if bar is None else float(bar)
+        self._refresh_beat(bar)
         best: dict[int, Note] = {}
         for note in list(self.detector.notes):
             if not (whoosh - 0.10 <= note.t < whoosh + bar - 0.02):
@@ -583,6 +584,19 @@ class RhythmAudioRuntime:
             if index not in best or snapped.score > best[index].score:
                 best[index] = snapped
         return [best[index] for index in sorted(best)]
+
+    def _refresh_beat(self, bar: float) -> None:
+        """Re-anchor the beat clock to the song's bar once two whooshes exist.
+
+        The 3-2-1 interval is a short two-gap estimate and can drift by a few ms per
+        beat over a song. The whoosh spacing gives the actual bar; anchor ``beat_zero``
+        on the newest whoosh and keep the count-in's beats-per-bar ratio.
+        """
+        if self.beat_period is None or len(self.detector.whooshes) < 2:
+            return
+        beats = max(1, int(round(bar / self.beat_period)))
+        self.beat_period = bar / beats
+        self.beat_zero = self.detector.whooshes[-1]
 
     # --------------------------------------------------------------- feeder
     def _feed_loop(self, initial: list[tuple[int, float, np.ndarray]], latest: int) -> None:

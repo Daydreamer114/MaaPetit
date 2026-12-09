@@ -80,7 +80,8 @@ A 模板的参考点比真实发声晚一个十六分音符，因此 `KEY_TIME_O
 ## 谱面与回放时序
 
 - whoosh 标记 LISTEN 小节起点，PLAY 小节从 `whoosh + bar` 开始；小节只负责切回合，不再决定格子。
-- 3-2-1 的三个 beep 等间隔，间隔即 `beat_period`，第一个 beep 为 `beat_zero`；网格按拍展开，每拍 `BEAT_SUBDIVISIONS = 4` 格。
+- 3-2-1 的三个 beep 等间隔，间隔即初始 `beat_period`，第一个 beep 为 `beat_zero`；网格按拍展开，每拍 `BEAT_SUBDIVISIONS = 4` 格。
+- 倒数只有两个间隔，直接自由运行会漂移（实测同一首歌 699–709ms 的估计差会在十几秒内积累到约 200ms）。检测到两个 whoosh 后，用 `bar / 拍数` 重算 `beat_period`，并把 `beat_zero` 重新锚到最新 whoosh；倒数只负责拍数和初始相位。
 - 每个回合的格数由 `beats = round(bar / beat_period)` 决定：4/4 和 4/2 都是 4 拍，16 格；2/4 是 8 格；3/4 是 12 格。4/2 那首只是小节更短，拍子结构不变。
 - 默认 `bar = 2.181 s`；检测器在拿到两个 whoosh 后，用间隔中位数反推并更新 bar。
 - 每个 PLAY 开始时，取与视觉 `t_listen` 相差不超过 1.5 s 的最新 whoosh，并用视觉测得的小节时长（`t_play - t_listen`）过滤 listen 音符。
@@ -162,10 +163,10 @@ python -m tests.rhythm_audio_debug
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-当前共 38 项测试：
+当前共 39 项测试：
 
 - `test_rhythm_audio.py`：模板、重采样、HPSS、NCC、回合字符串、曲目切分、bar 重置、3-2-1 拍子时钟与动态格数等 15 项。
-- `test_rhythm_audio_capture.py`：格式解析、PCM/浮点转换、44.1 kHz 流式重采样、实测 bar 过滤、whoosh 缺失外推与格点去重等 8 项。
+- `test_rhythm_audio_capture.py`：格式解析、PCM/浮点转换、44.1 kHz 流式重采样、实测 bar 过滤、whoosh 缺失外推、格点去重与拍子重锚等 9 项。
 - `test_rhythm_vision.py`：视觉解析、调度、音频谱面替换/晚到音符补入与音频独占模式等 15 项。
 
 离线验证使用困难局 59 s 录屏，谱面 13/13 回合、47 个音符与手工核对表逐格一致。流式链路另用系统回放 `whoosh.npy` 和 `a.npy` 验证，检测到 1 个 whoosh 和 1 个 A，原始分数 0.67。

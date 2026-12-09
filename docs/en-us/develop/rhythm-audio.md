@@ -80,7 +80,8 @@ The A template reference sits one sixteenth later than the real sound, so `KEY_T
 ## Chart and Replay Timing
 
 - A whoosh marks the LISTEN bar start; the PLAY bar starts at `whoosh + bar`. The bar only splits rounds; it no longer defines the grid.
-- The three 3-2-1 beeps are evenly spaced: their interval is `beat_period`, and the first beep is `beat_zero`. The grid runs on beats with `BEAT_SUBDIVISIONS = 4` slots per beat.
+- The three 3-2-1 beeps are evenly spaced: their interval is the initial `beat_period`, and the first beep is `beat_zero`. The grid runs on beats with `BEAT_SUBDIVISIONS = 4` slots per beat.
+- A free-running count-in period drifts (the same song measured 699-709 ms across runs, accumulating about 200 ms within a few bars). After two whooshes, the detector recomputes `beat_period = bar / beats` and re-anchors `beat_zero` to the newest whoosh; the count-in only supplies the beat count and initial phase.
 - Each round's slot count is `beats = round(bar / beat_period)`: 4/4 and 4/2 both have 4 beats and 16 slots; 2/4 has 8; 3/4 has 12. The 4/2 song simply has shorter bars; its beat structure is unchanged.
 - The default `bar` is 2.181 s. After two whooshes, the detector updates it from the median interval.
 - At each PLAY transition, the newest whoosh within 1.5 s of the visual `t_listen` is used, and the visually measured bar (`t_play - t_listen`) filters the listen notes.
@@ -162,10 +163,10 @@ Only the L row is drawn: PLAY-phase audio is noisy in multiplayer or with interf
 python -m unittest discover -s tests -p "test_rhythm_*.py"
 ```
 
-There are 38 tests:
+There are 39 tests:
 
 - `test_rhythm_audio.py`: 15 tests for templates, resampling, HPSS, NCC, round strings, song splitting, bar reset, the 3-2-1 beat clock, and dynamic slot counts.
-- `test_rhythm_audio_capture.py`: 8 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, measured-bar filtering, whoosh-missing extrapolation, and slot deduplication.
+- `test_rhythm_audio_capture.py`: 9 tests for format parsing, PCM/float conversion, 44.1 kHz streaming resampling, measured-bar filtering, whoosh-missing extrapolation, slot deduplication, and beat re-anchoring.
 - `test_rhythm_vision.py`: 15 tests for vision parsing, scheduling, audio chart replacement, late-note appending, and audio-only mode.
 
 Offline verification used a 59 s hard-difficulty recording: all 13 of 13 rounds and 47 notes matched the hand-checked chart. The streaming path was checked by playing `whoosh.npy` and `a.npy` through the system output and detecting one whoosh and one A with a raw score of 0.67.

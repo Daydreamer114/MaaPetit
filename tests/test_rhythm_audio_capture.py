@@ -115,6 +115,21 @@ class TestRuntimeRoundNotes(unittest.TestCase):
         self.assertAlmostEqual(notes[0].t, downbeat + 2 * step, delta=1e-9)
         self.assertAlmostEqual(notes[1].t, downbeat + 4 * step, delta=1e-9)
 
+    def test_beat_clock_reanchors_to_whoosh_spacing(self) -> None:
+        rt = cap.RhythmAudioRuntime(bar=2.8)
+        rt.beat_period = 0.72  # slightly wrong count-in estimate
+        rt.beat_zero = 0.0
+        rt.detector.whooshes = [10.0, 12.8]
+        rt.detector.bar = 2.8
+        rt.detector.notes = [cap.Note(12.8 + 2 * 0.7, "A", 0.9)]
+
+        notes = rt.notes_for_whoosh(12.8, bar=2.8)
+
+        self.assertAlmostEqual(rt.beat_period, 0.7, delta=1e-9)
+        self.assertEqual(rt.beat_zero, 12.8)
+        self.assertEqual([n.key for n in notes], ["A"])
+        self.assertAlmostEqual(notes[0].t, 12.8 + 2 * 0.7, delta=1e-9)
+
 
 if __name__ == "__main__":
     unittest.main()
