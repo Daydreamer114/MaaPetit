@@ -93,7 +93,7 @@ class DebugApp(tk.Tk):
         tk.Label(phase_bar, text="0=all", fg="#6c6c80", bg="#101014",
                  font=("Consolas", 8)).pack(side="left")
 
-        self.timeline = TimelineView(self, on_seek=self.seek, height=150)
+        self.timeline = TimelineView(self, on_seek=self.seek, height=104)
         self.timeline.pack(fill="x", padx=8, pady=(4, 4))
 
         self.status = tk.Label(self, text="等待加载录屏…", anchor="w", fg="#d7d7e0",
@@ -152,6 +152,7 @@ class DebugApp(tk.Tk):
                  f"{len(rec.analysis.rounds)} rounds · {n} notes · "
                  f"ffmpeg={'yes' if rec.ffmpeg else 'no'}"
         )
+        self.progress.pack_forget()
         if self.start_time is not None:
             start = self.start_time
         elif rec.analysis.rounds:
@@ -228,7 +229,7 @@ class DebugApp(tk.Tk):
         idx = self.recording.analysis.rounds.index(rnd) + 1
         self.status.configure(
             text=f"t={self.time:7.2f}s  R{idx:02d} {phase}  "
-                 f"L {rnd.listen_slots.upper()}  P {rnd.play_slots.upper()}   {note_txt}"
+                 f"L {rnd.listen_slots.upper()}   {note_txt}"
         )
 
     def _update_video(self, force: bool = False) -> None:

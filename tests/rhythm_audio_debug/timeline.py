@@ -1,10 +1,10 @@
-"""L/P rows on one shared time axis (video-editor style).
+"""One L row on the recording's time axis (video-editor style).
 
-Each round occupies two bars: the LISTEN half is active on the L row and dimmed on the
-P row; the PLAY half is the reverse. Both rows share the same x mapping, so the empty
-half always lines up with the other row's active half.
+Each round occupies two bars: the LISTEN half carries the 16th grid and the detected
+notes, the PLAY half is a dim gap so the x axis still matches the video timeline.
+The P row was removed: play-phase audio is noisy and is not used for the chart.
 
-The view shows a configurable number of rounds around the playhead, so a 13-round run
+The view shows a configurable number of rounds around the playhead so a long recording
 does not get squeezed into a few pixels.
 """
 from __future__ import annotations
@@ -23,7 +23,6 @@ import rhythm_audio as ra
 COLORS = {"A": "#e06060", "W": "#58c06a", "D": "#5a9ce8"}
 BG = "#15151a"
 ROW_L = "#25252e"
-ROW_P = "#25252e"
 DIM = "#1b1b21"
 GRID = "#3a3a46"
 GRID_BEAT = "#55556a"
@@ -32,7 +31,6 @@ TEXT = "#d7d7e0"
 MARGIN_LEFT = 54
 MARGIN_RIGHT = 12
 ROW_H = 44
-ROW_GAP = 10
 DEFAULT_VIEW_ROUNDS = 4
 
 
@@ -125,44 +123,36 @@ class TimelineView(tk.Canvas):
         if not self.analysis or not self.analysis.rounds:
             self.create_text(12, 12, anchor="nw", text="尚未加载录屏", fill=TEXT)
             return
-        y_l = 24
-        y_p = y_l + ROW_H + ROW_GAP
-        self.create_text(6, y_l + ROW_H / 2, anchor="w", text="L", fill=TEXT,
-                         font=("Consolas", 12, "bold"))
-        self.create_text(6, y_p + ROW_H / 2, anchor="w", text="P", fill=TEXT,
+        y = 24
+        self.create_text(6, y + ROW_H / 2, anchor="w", text="L", fill=TEXT,
                          font=("Consolas", 12, "bold"))
         for idx, rnd in enumerate(self.analysis.rounds, 1):
             start = rnd.listen_start
             end = start + 2 * rnd.bar
             if end < self.view_start or start > self.view_start + self.view_span:
                 continue
-            self._draw_round(rnd, idx, y_l, y_p)
+            self._draw_round(rnd, idx, y)
         x = self.time_to_x(self.time)
         if MARGIN_LEFT - 2 <= x <= self.winfo_width() - MARGIN_RIGHT + 2:
-            self.create_line(x, y_l - 8, x, y_p + ROW_H + 8, fill=PLAYHEAD, width=2)
+            self.create_line(x, y - 8, x, y + ROW_H + 8, fill=PLAYHEAD, width=2)
 
-    def _draw_round(self, rnd: ra.Round, idx: int, y_l: int, y_p: int) -> None:
+    def _draw_round(self, rnd: ra.Round, idx: int, y: int) -> None:
         x0 = self.time_to_x(rnd.listen_start)
         x1 = self.time_to_x(rnd.listen_start + rnd.bar)
         x2 = self.time_to_x(rnd.listen_start + 2 * rnd.bar)
         current = rnd.listen_start <= self.time < rnd.listen_start + 2 * rnd.bar
-        self.create_rectangle(x0, y_l, x1, y_l + ROW_H, fill=ROW_L, outline="")
-        self.create_rectangle(x1, y_l, x2, y_l + ROW_H, fill=DIM, outline="")
-        self.create_rectangle(x0, y_p, x1, y_p + ROW_H, fill=DIM, outline="")
-        self.create_rectangle(x1, y_p, x2, y_p + ROW_H, fill=ROW_P, outline="")
+        self.create_rectangle(x0, y, x1, y + ROW_H, fill=ROW_L, outline="")
+        self.create_rectangle(x1, y, x2, y + ROW_H, fill=DIM, outline="")
         if current:
-            self.create_rectangle(x0, y_l, x2, y_p + ROW_H, outline="#6c6c88", width=1)
-        self.create_text(x0 + 4, y_l - 7, anchor="w", text=f"R{idx:02d}",
+            self.create_rectangle(x0, y, x2, y + ROW_H, outline="#6c6c88", width=1)
+        self.create_text(x0 + 4, y - 7, anchor="w", text=f"R{idx:02d}",
                          fill="#9a9ab0", font=("Consolas", 9))
-        self._draw_grid(rnd, rnd.listen_start, x0, x1, y_l)
-        self._draw_grid(rnd, rnd.play_start, x1, x2, y_p)
+        self._draw_grid(rnd, x0, x1, y)
         for note in rnd.listen_notes:
-            self._draw_note(note, y_l)
-        for note in rnd.play_notes:
-            self._draw_note(note, y_p)
+            self._draw_note(note, y)
 
-    def _draw_grid(self, rnd: ra.Round, start: float, xa: float, xb: float, y: int) -> None:
-        downbeat = start + rnd.bar / 4.0 + self.phase
+    def _draw_grid(self, rnd: ra.Round, xa: float, xb: float, y: int) -> None:
+        downbeat = rnd.listen_start + rnd.bar / 4.0 + self.phase
         step = rnd.bar / 16.0
         for k in range(16):
             x = self.time_to_x(downbeat + k * step)

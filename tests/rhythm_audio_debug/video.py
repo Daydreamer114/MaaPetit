@@ -25,9 +25,9 @@ class FrameSource:
 
     def frame_at(self, t: float) -> np.ndarray | None:
         t = max(0.0, min(t, max(0.0, self.duration - 1e-3)))
-        # seek for jumps; sequential read for normal playback
-        if self._last_t < 0 or t < self._last_t or t - self._last_t > 0.25:
-            self.cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
+        # Seek every frame: reading sequentially advances at the decoder's rate, not
+        # the timeline's, so the video slowly drifts ahead of the audio/L row.
+        self.cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
         ok, frame = self.cap.read()
         if not ok or frame is None:
             self.cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)

@@ -7,13 +7,12 @@
         round 1                          round 2
         | listen bar | play bar |        | listen bar | play bar |
 L 行    | ██ 音符 ██ |   (空)   |        | ██ 音符 ██ |   (空)   |
-P 行    |   (空)     | ██ 音符 ██ |      |   (空)     | ██ 音符 ██ |
-        ▲ 播放头贯穿两行
+        ▲ 播放头
 ```
 
 - 每个 round 固定两段：前半 LISTEN、后半 PLAY。
-- L 行只在 LISTEN 半段画 16 分格和音符，PLAY 半段是暗色空块；P 行相反。
-- 这样两行严格对齐，空的另一半就是对方的位置。
+- 只在 LISTEN 半段画 16 分格和音符，PLAY 半段是暗色空块，保证 x 轴仍和视频时间一致。
+- P 行已移除：play 段音频很乱，不参与判定。
 
 ## 依赖
 
@@ -62,6 +61,6 @@ python -m tests.rhythm_audio_debug --video ... --start 120.5
 
 ## 说明
 
-- P 行只用于对照；实际部署时 play 段音频会很乱，不参与判定。
+- 视频按时间戳逐帧 seek，播放时不会逐渐跑在时间轴前面。
 - 分析结果来自 `agent/rhythm_audio.py`，与运行时模块是同一套参数（阈值、A −136.3 ms、16 分格）。
 - 这个目录不是 unittest；不会被 `python -m unittest discover` 收集。
