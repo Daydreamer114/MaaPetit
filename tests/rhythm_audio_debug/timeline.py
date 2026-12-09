@@ -145,8 +145,11 @@ class TimelineView(tk.Canvas):
         self.create_rectangle(x1, y, x2, y + ROW_H, fill=DIM, outline="")
         if current:
             self.create_rectangle(x0, y, x2, y + ROW_H, outline="#6c6c88", width=1)
-        self.create_text(x0 + 4, y - 7, anchor="w", text=f"R{idx:02d}",
+        label = f"S{rnd.song} R{rnd.index:02d}" if rnd.song > 0 else f"R{rnd.index:02d}"
+        self.create_text(x0 + 4, y - 7, anchor="w", text=label,
                          fill="#9a9ab0", font=("Consolas", 9))
+        if rnd.song > 0 and rnd.index == 1:
+            self.create_line(x0, y - 8, x0, y + ROW_H + 8, fill="#6c6c88", width=1)
         self._draw_grid(rnd, x0, x1, y)
         for note in rnd.listen_notes:
             self._draw_note(note, y)

@@ -147,9 +147,11 @@ class DebugApp(tk.Tk):
         self.slider.configure(to=max(1e-3, self.duration))
         self.timeline.set_analysis(rec.analysis)
         n = len(rec.analysis.notes)
+        songs = max((r.song for r in rec.analysis.rounds), default=0)
         self.status.configure(
             text=f"已加载：{rec.video.name} · bar {rec.analysis.bar:.3f}s · "
-                 f"{len(rec.analysis.rounds)} rounds · {n} notes · "
+                 f"{songs} songs · {len(rec.analysis.rounds)} rounds · {n} notes · "
+                 f"321×{len(rec.analysis.countdowns)} · "
                  f"ffmpeg={'yes' if rec.ffmpeg else 'no'}"
         )
         self.progress.pack_forget()
@@ -226,9 +228,8 @@ class DebugApp(tk.Tk):
         notes = [n for n in (rnd.listen_notes if phase == "LISTEN" else rnd.play_notes)
                  if abs(n.t - self.time) < 0.25]
         note_txt = "  ".join(f"{n.key} {n.score:.2f} {n.source}" for n in notes[:3])
-        idx = self.recording.analysis.rounds.index(rnd) + 1
         self.status.configure(
-            text=f"t={self.time:7.2f}s  R{idx:02d} {phase}  "
+            text=f"t={self.time:7.2f}s  S{rnd.song} R{rnd.index:02d} {phase}  "
                  f"L {rnd.listen_slots.upper()}   {note_txt}"
         )
 
@@ -282,8 +283,9 @@ def main(argv: list[str] | None = None) -> int:
                              bar=args.bar, make_proxy=False)
         an = rec.analysis
         print(f"bar {an.bar:.3f}s  whooshes {len(an.whooshes)}  notes {len(an.notes)}")
-        for i, rnd in enumerate(an.rounds, 1):
-            print(f"R{i:02d} L {rnd.listen_slots.upper()}   P {rnd.play_slots.upper()}")
+        print(f"countdowns {[round(c, 3) for c in an.countdowns]}")
+        for rnd in an.rounds:
+            print(f"S{rnd.song} R{rnd.index:02d} L {rnd.listen_slots.upper()}")
         return 0
 
     app = DebugApp(args.video, args.audio, args.ffmpeg, args.bar, args.start)

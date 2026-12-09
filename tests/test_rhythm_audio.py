@@ -103,6 +103,26 @@ class TestRounds(unittest.TestCase):
         self.assertEqual(rounds[0].listen_slots, "A...............")
         self.assertEqual(rounds[0].play_slots, "A...............")
 
+    def test_songs_reset_round_numbers(self) -> None:
+        bar = 2.0
+        whooshes = [1.0, 3.36, 20.0, 22.36]
+        notes = [ra.Note(t, "A", 0.9) for t in whooshes]
+        rounds, _ = ra.build_rounds(notes, whooshes, bar=bar)
+        self.assertEqual(
+            [(r.song, r.index) for r in rounds],
+            [(1, 1), (1, 2), (2, 1), (2, 2)],
+        )
+
+    def test_countdown_starts_a_new_song(self) -> None:
+        bar = 2.0
+        whooshes = [1.0, 3.36, 5.72]
+        notes = [ra.Note(t, "A", 0.9) for t in whooshes]
+        rounds, _ = ra.build_rounds(notes, whooshes, bar=bar, countdowns=[5.2])
+        self.assertEqual(
+            [(r.song, r.index) for r in rounds],
+            [(1, 1), (1, 2), (2, 1)],
+        )
+
     def test_key_time_offset_is_applied(self) -> None:
         self.assertAlmostEqual(ra.KEY_TIME_OFFSET["A"], -0.1363)
         self.assertEqual(ra.KEY_TIME_OFFSET["W"], 0.0)

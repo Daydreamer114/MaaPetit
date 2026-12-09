@@ -6,6 +6,7 @@ Fixed host demo sounds used by `agent/rhythm_audio.py`:
 |---|---|---|
 | `a.npy`, `w.npy`, `d.npy` | 0.40 s @48 kHz | host's A / W / D demonstration sound |
 | `whoosh.npy` | 0.35 s @48 kHz | bar-start cue (`开始` / listen-bar start) |
+| `countdown_beep.npy` | 0.35 s @48 kHz | 3-2-1 count-in beep; three evenly spaced hits mark a song start |
 
 All are float64 mono, zero-mean and unit-norm; the detector band-passes 300–6000 Hz at
 load time. The A template's reference sits about one 16th (136.3 ms) later than the

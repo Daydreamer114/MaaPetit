@@ -57,6 +57,8 @@ NFFT = 1 << int(np.ceil(np.log2(TEMPLATE_LEN + HOP)))
 WHOOSH_PRE = 0.08
 WHOOSH_THR = 0.50
 WHOOSH_MIN_GAP = 3.0
+COUNTDOWN_THR = 0.60
+COUNTDOWN_MIN_GAP = 0.20
 
 RAW_ACCEPT = {"A": 0.55, "W": 0.45, "D": 0.55}
 RAW_FLOOR = 0.40
@@ -96,6 +98,8 @@ class Round:
     play_slots: str
     listen_notes: list[Note] = field(default_factory=list)
     play_notes: list[Note] = field(default_factory=list)
+    song: int = 0          # 1-based song index (split by 321 countdown / long gaps)
+    index: int = 0         # 1-based round index inside the song
 
 
 @dataclass
@@ -104,6 +108,7 @@ class Analysis:
     whooshes: list[float]
     rounds: list[Round]
     bar: float
+    countdowns: list[float] = field(default_factory=list)
 
 
 def _bandpass(sr: int):
@@ -357,6 +362,30 @@ def _detect_whooshes(audio48: np.ndarray, template_dir: Path) -> list[float]:
     return [float(times[p]) for p in peaks]
 
 
+def _detect_countdown(audio48: np.ndarray, template_dir: Path) -> list[float]:
+    """Detect the 3-2-1 count-in; returns the times of the "1" beep of each group."""
+    path = Path(template_dir) / "countdown_beep.npy"
+    if not path.exists():
+        return []
+    tpl = _load_template(path)
+    band = sosfilt(_bandpass(SR), audio48)
+    ncc = _ncc(band, tpl)
+    times = np.arange(len(ncc)) / SR + WHOOSH_PRE
+    peaks, _ = find_peaks(ncc, height=COUNTDOWN_THR, distance=int(COUNTDOWN_MIN_GAP * SR))
+    beeps = [float(times[p]) for p in peaks]
+    out: list[float] = []
+    i = 0
+    while i + 2 < len(beeps):
+        d1 = beeps[i + 1] - beeps[i]
+        d2 = beeps[i + 2] - beeps[i + 1]
+        if 0.45 <= d1 <= 0.65 and 0.45 <= d2 <= 0.65:
+            out.append(beeps[i + 2])
+            i += 3
+        else:
+            i += 1
+    return out
+
+
 def _detect_notes(audio48: np.ndarray, template_dir: Path) -> list[Note]:
     mono22 = resample_48k_to_22k(audio48)
     raw22 = sosfilt(_bandpass(SR_HPSS), mono22)
@@ -410,10 +439,64 @@ def _slots(notes: list[Note], start: float, bar: float) -> str:
     return "".join(grid)
 
 
+def _fill_missing_whooshes(whooshes: list[float], bar: float) -> list[float]:
+    """Interpolate a missed whoosh when the gap is 2-3 round periods."""
+    if len(whooshes) < 2:
+        return whooshes
+    period = float(np.median(np.diff(whooshes)))
+    if period <= 0:
+        return whooshes
+    filled: list[float] = [whooshes[0]]
+    for w in whooshes[1:]:
+        gap = w - filled[-1]
+        n = int(round(gap / period))
+        if 2 <= n <= 3:
+            start = filled[-1]
+            for k in range(1, n):
+                filled.append(start + k * period)
+        filled.append(w)
+    return filled
+
+
+def _drop_empty_whooshes(whooshes: list[float], notes: list[Note], bar: float) -> list[float]:
+    """Drop whoosh candidates with no detected notes in their listen+play span."""
+    kept = []
+    for w in whooshes:
+        if any(w - 0.10 <= n.t < w + 2 * bar for n in notes):
+            kept.append(w)
+    return kept
+
+
+def _split_songs(
+    whooshes: list[float],
+    bar: float,
+    countdowns: list[float] | None,
+) -> list[list[float]]:
+    """Split the whoosh sequence into songs.
+
+    A new song starts at a whoosh that follows a long gap (> max(8 s, 4 bars)) or that
+    comes 0..2 s after a 3-2-1 count-in's "1" beep.
+    """
+    if not whooshes:
+        return []
+    gap = max(8.0, 4.0 * bar)
+    segments: list[list[float]] = [[whooshes[0]]]
+    for w in whooshes[1:]:
+        new_song = (w - segments[-1][-1]) > gap
+        if not new_song and countdowns:
+            new_song = any(0.0 < (w - c) <= 2.0 for c in countdowns)
+        if new_song:
+            segments.append([w])
+        else:
+            segments[-1].append(w)
+    return segments
+
+
 def build_rounds(
     notes: list[Note],
     whooshes: list[float],
     bar: float | None = None,
+    countdowns: list[float] | None = None,
 ) -> tuple[list[Round], float]:
     """Group notes into LISTEN+PLAY rounds. Returns (rounds, bar)."""
     if not whooshes:
@@ -424,22 +507,27 @@ def build_rounds(
         else:
             bar = DEFAULT_BAR
     bar = float(bar)
+    whooshes = _fill_missing_whooshes(whooshes, bar)
+    whooshes = _drop_empty_whooshes(whooshes, notes, bar)
     rounds: list[Round] = []
-    for L0 in whooshes:
-        play0 = L0 + bar
-        ln = [n for n in notes if L0 - 0.05 <= n.t < L0 + bar - 0.05]
-        pn = [n for n in notes if play0 - 0.05 <= n.t < play0 + bar - 0.05]
-        rounds.append(
-            Round(
-                listen_start=L0,
-                play_start=play0,
-                bar=bar,
-                listen_slots=_slots(ln, L0, bar),
-                play_slots=_slots(pn, play0, bar),
-                listen_notes=ln,
-                play_notes=pn,
+    for song_idx, segment in enumerate(_split_songs(whooshes, bar, countdowns), 1):
+        for round_idx, L0 in enumerate(segment, 1):
+            play0 = L0 + bar
+            ln = [n for n in notes if L0 - 0.05 <= n.t < L0 + bar - 0.05]
+            pn = [n for n in notes if play0 - 0.05 <= n.t < play0 + bar - 0.05]
+            rounds.append(
+                Round(
+                    listen_start=L0,
+                    play_start=play0,
+                    bar=bar,
+                    listen_slots=_slots(ln, L0, bar),
+                    play_slots=_slots(pn, play0, bar),
+                    listen_notes=ln,
+                    play_notes=pn,
+                    song=song_idx,
+                    index=round_idx,
+                )
             )
-        )
     return rounds, bar
 
 
@@ -454,9 +542,16 @@ def analyze(
     if sr != SR:
         audio = resample_poly(audio, SR, sr)
     whooshes = _detect_whooshes(audio, Path(template_dir))
+    countdowns = _detect_countdown(audio, Path(template_dir))
     notes = _detect_notes(audio, Path(template_dir))
-    rounds, used_bar = build_rounds(notes, whooshes, bar)
-    return Analysis(notes=notes, whooshes=whooshes, rounds=rounds, bar=used_bar)
+    rounds, used_bar = build_rounds(notes, whooshes, bar, countdowns=countdowns)
+    return Analysis(
+        notes=notes,
+        whooshes=whooshes,
+        rounds=rounds,
+        bar=used_bar,
+        countdowns=countdowns,
+    )
 
 
 def analyze_file(
