@@ -855,6 +855,9 @@ def run_rhythm_session(
             est_bar = bar_durations[-1] if bar_durations else 2.0
             if (now_fn() - t_play) < max(MIN_BAR_SWITCH_SEC, est_bar - 0.35):
                 wake_t = min(target_t, t_play + max(MIN_BAR_SWITCH_SEC, est_bar - 0.35))
+                # Audio-only sessions synthesize the banner; poll it even while waiting
+                # for a note, otherwise a long note gap can skip LISTEN/PLAY transitions.
+                wake_t = min(wake_t, now_fn() + 0.10)
                 if not _precision_wait(
                     wake_t,
                     now_fn=now_fn,

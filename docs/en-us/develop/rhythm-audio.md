@@ -85,9 +85,10 @@ The A template reference sits one sixteenth later than the real sound, so `KEY_T
 - A free-running count-in period drifts (the same song measured 699-709 ms across runs, accumulating about 200 ms within a few bars). After two whooshes, the detector recomputes `beat_period = bar / beats` and re-anchors `beat_zero` to the newest whoosh; the count-in only supplies the beat count and initial phase.
 - Each round's slot count is `beats = round(bar / beat_period)`: 4/4 and 4/2 both have 4 beats and 16 slots; 2/4 has 8; 3/4 has 12. The 4/2 song simply has shorter bars; its beat structure is unchanged.
 - The default `bar` is 2.181 s. After two whooshes, the detector updates it from the median interval.
-- At each PLAY transition, the newest whoosh within 1.5 s of the visual `t_listen` is used, and the visually measured bar (`t_play - t_listen`) filters the listen notes.
+- At each PLAY transition, audio mode reads listen notes from the current `t_listen` and history bar window instead of a single-round whoosh; only the vision path uses the newest whoosh anchor.
+- Only whooshes with detected listen notes drive the synthetic LISTEN/PLAY phase and the session end; a whoosh-shaped false positive in the music cannot create an empty round. The chart is windowed by the current `t_listen`, not by the false whoosh.
+- `reset()` restores the detector's `bar`; the vision path still extrapolates from the last anchor plus the bar when a whoosh is missed, so the first round or a song change cannot lose the whole round.
 - Filtered notes snap to the beat grid (`beat_zero + k * beat_period / 4`), and clicks use the grid time. A mid-song start without a count-in falls back to the old `bar / 4` grid. Snapping removes detection jitter without a global hard time shift.
-- `reset()` restores the detector's `bar` to its configured default; note detection no longer depends on a whoosh every round. The whoosh is only an anchor, and a missed whoosh is extrapolated from the last anchor plus the visually measured bar, so the first round, a song change, or a masked whoosh cannot drop notes.
 - A note's offset is `note.t - whoosh`, independent of the absolute capture clock because the whoosh and the notes share one sample counter.
 - Audio and vision key-down times are aligned through `AUDIO_REPLAY_BIAS`. Vision uses `-0.055 s`; audio uses `-0.0175 s`, which is the vision bias plus the roughly 37.5 ms pose-classifier lag.
 - Notes detected during PLAY are inserted by offset and never behind the already-clicked cursor.
