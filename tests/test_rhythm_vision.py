@@ -481,6 +481,8 @@ class TestRhythmSessionAudioChart(unittest.TestCase):
                 return "A", 0.95, 0.40
 
         class FakeAudio:
+            clock_offset = 0.0
+
             def __init__(self) -> None:
                 self.calls = 0
 
@@ -492,6 +494,9 @@ class TestRhythmSessionAudioChart(unittest.TestCase):
 
             def round_notes(self, expected_listen: float, round_index: int, bar: float | None = None):
                 return 100.0, self.notes_for_whoosh(100.0, bar=bar)
+
+            def notes_for_session(self, start: float, bar: float):
+                return self.notes_for_whoosh(start, bar=bar)
 
             def notes_for_whoosh(self, whoosh: float, bar: float | None = None):
                 # The last note is still being resolved after PLAY starts; the session
@@ -586,6 +591,8 @@ class TestRhythmSessionAudioOnly(unittest.TestCase):
                 raise AssertionError("audio mode must not run host pose recognition")
 
         class FakeAudio:
+            clock_offset = 0.0
+
             def begin_session(self) -> bool:
                 return True
 
@@ -594,6 +601,9 @@ class TestRhythmSessionAudioOnly(unittest.TestCase):
 
             def round_notes(self, expected_listen: float, round_index: int, bar: float | None = None):
                 return 100.0, []
+
+            def notes_for_session(self, start: float, bar: float):
+                return []
 
             def notes_for_whoosh(self, whoosh: float, bar: float | None = None):
                 return []

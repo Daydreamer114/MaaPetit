@@ -121,7 +121,10 @@ class TestRuntimeRoundNotes(unittest.TestCase):
         rt.beat_zero = 0.0
         rt.detector.whooshes = [10.0, 12.8]
         rt.detector.bar = 2.8
-        rt.detector.notes = [cap.Note(12.8 + 2 * 0.7, "A", 0.9)]
+        rt.detector.notes = [
+            cap.Note(10.5, "D", 0.9),
+            cap.Note(12.8 + 2 * 0.7, "A", 0.9),
+        ]
 
         notes = rt.notes_for_whoosh(12.8, bar=2.8)
 
@@ -136,10 +139,11 @@ class TestRuntimeRoundNotes(unittest.TestCase):
         rt.beat_period = 0.5
         rt.detector.whooshes = [10.0]
         rt.detector.bar = 2.0
+        rt.detector.notes = [cap.Note(10.5, "A", 0.9)]
 
         self.assertEqual(rt.banner_frame(10.0), {"phase": "LISTEN"})
         self.assertEqual(rt.banner_frame(12.0), {"phase": "PLAY"})
-        self.assertIsNone(rt.banner_frame(14.0))
+        self.assertIsNone(rt.banner_frame(14.2))
 
 
 if __name__ == "__main__":

@@ -485,6 +485,11 @@ class RhythmAudioRuntime:
         return self.capture.error
 
     @property
+    def clock_offset(self) -> float | None:
+        """Session-clock minus audio-clock offset set by ``banner_frame``."""
+        return self._clock_offset
+
+    @property
     def available(self) -> bool:
         return self.capture.error is None and self.capture.format is not None
 
@@ -560,6 +565,34 @@ class RhythmAudioRuntime:
         expected = self._anchor_whoosh + (round_index - self._anchor_round) * 2.0 * bar
         return expected, self.notes_for_whoosh(expected, bar=bar)
 
+    def notes_for_window(self, start: float, bar: float) -> list[Note]:
+        """Notes inside ``[start, start + bar)``, snapped to the beat grid."""
+        self._refresh_beat(bar)
+        best: dict[int, Note] = {}
+        for note in list(self.detector.notes):
+            if not (start - 0.10 <= note.t < start + bar - 0.02):
+                continue
+            if self.beat_period is not None and self.beat_zero is not None:
+                snapped = snap_note_to_beat(note, self.beat_zero, self.beat_period)
+                step = self.beat_period / BEAT_SUBDIVISIONS
+                index = int(round((snapped.t - self.beat_zero) / step))
+            else:
+                snapped = snap_note_to_grid(note, start, bar)
+                step = bar / 16.0
+                downbeat = start + bar / 4.0
+                index = int(round((snapped.t - downbeat) / step))
+            if not (start <= snapped.t < start + bar):
+                continue
+            if index not in best or snapped.score > best[index].score:
+                best[index] = snapped
+        return [best[index] for index in sorted(best)]
+
+    def notes_for_session(self, start: float, bar: float) -> list[Note]:
+        """Notes for a session-clock LISTEN start (uses the calibrated clock offset)."""
+        if self._clock_offset is None:
+            return []
+        return self.notes_for_window(start - self._clock_offset, bar)
+
     def notes_for_whoosh(self, whoosh: float, bar: float | None = None) -> list[Note]:
         """Notes belonging to ``whoosh``'s LISTEN bar, snapped to the beat grid.
 
@@ -568,68 +601,66 @@ class RhythmAudioRuntime:
         measured LISTEN duration for the current round.
         """
         bar = float(self.detector.bar) if bar is None else float(bar)
-        self._refresh_beat(bar)
-        best: dict[int, Note] = {}
-        for note in list(self.detector.notes):
-            if not (whoosh - 0.10 <= note.t < whoosh + bar - 0.02):
-                continue
-            if self.beat_period is not None and self.beat_zero is not None:
-                snapped = snap_note_to_beat(note, self.beat_zero, self.beat_period)
-                step = self.beat_period / BEAT_SUBDIVISIONS
-                index = int(round((snapped.t - self.beat_zero) / step))
-            else:
-                snapped = snap_note_to_grid(note, whoosh, bar)
-                step = bar / 16.0
-                downbeat = whoosh + bar / 4.0
-                index = int(round((snapped.t - downbeat) / step))
-            if not (whoosh <= snapped.t < whoosh + bar):
-                continue
-            if index not in best or snapped.score > best[index].score:
-                best[index] = snapped
-        return [best[index] for index in sorted(best)]
+        return self.notes_for_window(whoosh, bar)
+
+    def _valid_whooshes(self, bar: float) -> list[float]:
+        """Whooshes that actually have detected notes in their LISTEN bar.
+
+        A whoosh-shaped false positive in the music would otherwise create an empty
+        round and shift the synthetic LISTEN/PLAY phase.
+        """
+        notes = list(self.detector.notes)
+        valid = []
+        for whoosh in list(self.detector.whooshes):
+            if any(whoosh - 0.05 <= note.t < whoosh + bar - 0.02 for note in notes):
+                valid.append(whoosh)
+        return valid
 
     def _refresh_beat(self, bar: float) -> None:
-        """Re-anchor the beat clock to the song's bar once two whooshes exist.
+        """Re-anchor the beat clock to the song's bar once two valid whooshes exist.
 
         The 3-2-1 interval is a short two-gap estimate and can drift by a few ms per
         beat over a song. The whoosh spacing gives the actual bar; anchor ``beat_zero``
-        on the newest whoosh and keep the count-in's beats-per-bar ratio.
+        on the newest valid whoosh and keep the count-in's beats-per-bar ratio.
         """
-        if self.beat_period is None or len(self.detector.whooshes) < 2:
+        if self.beat_period is None:
+            return
+        valid = self._valid_whooshes(bar)
+        if len(valid) < 2:
             return
         beats = max(1, int(round(bar / self.beat_period)))
         self.beat_period = bar / beats
-        self.beat_zero = self.detector.whooshes[-1]
+        self.beat_zero = valid[-1]
 
     def banner_frame(self, now: float) -> dict | None:
         """Synthetic banner phase for the audio-only session (no screen capture).
 
-        The first detected whoosh is aligned to ``initial_ts`` (the entry frame time),
-        then LISTEN/PLAY are derived from that whoosh and the bar. Returns a tiny dict
-        with only ``phase``; the vision adapter reads it like a banner detection.
+        The first valid whoosh is aligned to ``initial_ts`` (the entry frame time);
+        LISTEN/PLAY then follow the bar grid, so a whoosh-shaped false positive in the
+        music cannot shift the phase. Returns a tiny dict with only ``phase``.
         """
-        whooshes = list(self.detector.whooshes)
-        if not whooshes:
-            return None
-        if self._clock_offset is None:
-            base = self.initial_ts if self.initial_ts is not None else now
-            self._clock_offset = base - whooshes[0]
-        t = now - self._clock_offset
-        before = [w for w in whooshes if w <= t + 0.05]
-        if not before:
-            return None
-        whoosh = before[-1]
-        if len(whooshes) >= 2:
-            bar = float(self.detector.bar)
-        elif self.beat_period is not None:
+        if self.beat_period is not None:
             bar = self.beat_period * 4.0
         else:
             bar = DEFAULT_BAR
-        if t < whoosh + bar:
-            return {"phase": "LISTEN"}
-        if t < whoosh + 2.0 * bar:
-            return {"phase": "PLAY"}
-        return None
+        valid = self._valid_whooshes(bar)
+        if not valid:
+            return None
+        if self._clock_offset is None:
+            base = self.initial_ts if self.initial_ts is not None else now
+            self._clock_offset = base - valid[0]
+        t = now - self._clock_offset
+        first = valid[0]
+        if t < first - 0.05:
+            return None
+        index = int((t - first) // bar)
+        if index % 2 == 0:
+            phase = "LISTEN"
+        else:
+            phase = "PLAY"
+        if t > valid[-1] + 2.0 * bar + 0.1:
+            return None
+        return {"phase": phase}
 
     # --------------------------------------------------------------- feeder
     def _feed_loop(self, initial: list[tuple[int, float, np.ndarray]], latest: int) -> None:

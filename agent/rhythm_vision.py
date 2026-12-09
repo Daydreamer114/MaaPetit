@@ -710,6 +710,7 @@ def run_rhythm_session(
     note_source = "视觉"
     round_whoosh: float | None = None
     round_bar: float | None = None
+    round_start: float | None = None
 
     rounds = 0
     notes_played = 0
@@ -725,7 +726,10 @@ def run_rhythm_session(
         if not audio_active or note_source != "音频":
             return
         try:
-            if round_whoosh is not None:
+            if round_start is not None and round_bar is not None:
+                det_notes = audio.notes_for_session(round_start, round_bar)
+                whoosh_t = round_whoosh if round_whoosh is not None else round_start
+            elif round_whoosh is not None:
                 whoosh_t = round_whoosh
                 det_notes = audio.notes_for_whoosh(round_whoosh, bar=round_bar)
             else:
@@ -901,14 +905,16 @@ def run_rhythm_session(
                         note_source = "视觉"
                         round_whoosh = None
                         round_bar = None
+                        round_start = None
                         if audio_active:
                             try:
-                                whoosh_t, det_notes = audio.round_notes(
-                                    t_listen, round_index=rounds + 1, bar=bar_dur
-                                )
-                                if whoosh_t:
+                                det_notes = audio.notes_for_session(t_listen, bar_dur)
+                                clock_offset = getattr(audio, "clock_offset", None)
+                                if det_notes and clock_offset is not None:
+                                    whoosh_t = t_listen - clock_offset
                                     round_whoosh = whoosh_t
                                     round_bar = bar_dur
+                                    round_start = t_listen
                                     shift = audio_bias - replay_bias
                                     audio_chart = [
                                         RhythmNote(
