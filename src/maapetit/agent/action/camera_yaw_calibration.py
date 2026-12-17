@@ -1,8 +1,9 @@
 """Experimental tasks: calibrate the camera's yaw against a straight white line, and clear it (issue #769).
 
 The character stands on a straight stretch of white line. At the patrol's top-down pitch the camera turns in place
-about one and a half turns, reading the line's direction on screen after every move. The line is fixed on the
-ground, so each reading gives the camera's yaw on the ground up to 180 deg (`navigation.camera_yaw`):
+one full turn and then back and forth for the checks, reading the line's direction on screen after every move. The
+line is fixed on the ground, so each reading gives the camera's yaw on the ground up to 180 deg
+(`navigation.camera_yaw`):
 
 1. a small move, doubled until it turns the camera a few degrees, gives a first estimate of counts per degree;
 2. twelve ~30 deg moves round a full turn fit counts per degree and the ground foreshortening (a 16:9 frame at the
@@ -362,7 +363,8 @@ def run_camera_yaw_calibration(
     mask_fn = default_line_mask_fn() if line_mask_fn is None else line_mask_fn
     set_line_light(line_light(game_hour_now(), GAME_DEFAULT_SUNRISE_H, GAME_DEFAULT_SUNSET_H))
     runtime.log(
-        "镜头旋转标定开始：请让角色站在笔直白线的中间，标定期间不要移动鼠标；镜头会原地转动约一圈半后转回原朝向。"
+        "镜头旋转标定开始：请让角色站在笔直白线的中间，标定期间不要移动鼠标；"
+        "镜头会原地转一圈，再来回转 90°、180°、360° 检验，最后转回原朝向。"
     )
     session = _Session(runtime, move_fn, mask_fn)
     try:
