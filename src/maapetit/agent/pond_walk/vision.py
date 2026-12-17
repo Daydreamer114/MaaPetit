@@ -10,8 +10,10 @@ than `ALIAS_SAFE_FRACTION` of a tile from a center (the expected shift, or a who
 agrees with it), so a search window holds one candidate only. The candidate one tile over in every direction is
 then scored the same way: one that matches clearly better means the expected shift was a tile off and the ground
 says so; several that match about as well mean the ground repeats, and the one nearest the expected shift is
-taken only while that expectation is good to well under half a tile. A robust affine fit over the matched
-patches gives the shift under the character; its rotation part flags a camera turn the tracker did not hear of.
+taken only while that expectation is good to well under half a tile; otherwise the shift is known only up to whole
+tiles (`GroundShift.unresolved`, returned on request: a steady stretch can still use it, see `cruise`). A robust
+affine fit over the matched patches gives the shift under the character; its rotation part flags a camera turn the
+tracker did not hear of.
 """
 from __future__ import annotations
 
@@ -99,7 +101,8 @@ class GroundShift:
 
     `rotation_deg` is the camera turn the ground's swing implies (right positive), the known turn included.
     `ambiguous`: the ground repeats, and a whole tile more or less matched about as well; the expected shift
-    chose. `realigned`: the ground clearly matched a whole tile away from the expected shift.
+    chose. `unresolved`: ambiguous, and the expected shift was too unsure to choose: the shift is right only up to
+    whole tiles. `realigned`: the ground clearly matched a whole tile away from the expected shift.
     """
 
     dx: float
@@ -110,6 +113,12 @@ class GroundShift:
     residual_px: float
     ambiguous: bool = False
     realigned: bool = False
+    unresolved: bool = False
+
+
+def _alias_trusted(prediction_sigma_px: float, tile_px: tuple[float, float]) -> bool:
+    """Whether an expected shift this good (px) may choose among candidates a whole tile apart."""
+    return float(prediction_sigma_px) <= ALIAS_TRUST_FRACTION * 0.5 * min(float(tile_px[0]), float(tile_px[1]))
 
 
 def _box(mask: npt.NDArray[np.bool_], box: tuple[int, int, int, int], value: bool) -> None:
@@ -490,12 +499,14 @@ def measure_ground_shift(
     min_patches: int = 3,
     rotation_deg: float = 0.0,
     prediction_sigma_px: float | None = None,
+    keep_unresolved: bool = False,
 ) -> GroundShift | None:
     """Ground shift from `prev` to `cur` near `predicted`; `None` when unclear.
 
     `search_px`: how far from `predicted` the whole-view correlation may place the shift. `rotation_deg`: the
     known camera turn between the frames (right positive). `prediction_sigma_px`: how good `predicted` is; on
-    repeating ground a shift is only taken from it while this is well under half a tile.
+    repeating ground a shift is only taken from it while this is well under half a tile, else it is `None`, or
+    with `keep_unresolved` the candidate nearest `predicted`, flagged `unresolved`.
     """
     sx, sy = float(tile_px[0]), float(tile_px[1])
     if sx <= 0.0 or sy <= 0.0:
@@ -524,9 +535,9 @@ def measure_ground_shift(
     if shift is None:
         return None
     other, ambiguous, realigned = _alias_choice(src, cur, pool, (shift.dx, shift.dy), pred, (sx, sy))
-    if ambiguous and prediction_sigma_px is not None:
-        if float(prediction_sigma_px) > ALIAS_TRUST_FRACTION * 0.5 * min(sx, sy):
-            return None
+    unresolved = ambiguous and prediction_sigma_px is not None and not _alias_trusted(prediction_sigma_px, (sx, sy))
+    if unresolved and not keep_unresolved:
+        return None
     if other is not None:
         center = other
         moved = _fit_shift(
@@ -546,6 +557,7 @@ def measure_ground_shift(
         shift.residual_px,
         ambiguous,
         realigned,
+        unresolved,
     )
 
 

@@ -79,21 +79,37 @@ def cruise_sample_line(
     seconds: float,
     tiles: float,
     pairs: int,
+    restored: int,
     px_per_tile: float,
     kept: int,
-    median_speed: float | None,
-    in_use: bool,
+    median_speed: float,
+    confidence: float,
+    ready: float,
+    together: int = 0,
 ) -> str:
-    """One steady stretch taken: how long, how far, how fast, and where the gait's cruise speed stands now."""
+    """One steady stretch taken: how long, how far, how fast, and where the gait's cruise speed stands now.
+
+    `restored`: pairs whose whole tiles the speed found restored; `together`: other stretches whose pairs that
+    speed was found with (stretches left over for want of a unique speed of their own).
+    """
     label = GAIT_LABELS.get(gait, gait)
     speed = tiles / seconds if seconds > 0 else 0.0
-    if in_use and median_speed is not None:
-        now = f"中位数 {median_speed * px_per_tile:.0f}px/s（{median_speed:.2f} 格/s），已作为{label}匀速"
+    measured = f"测得 {pairs} 对画面位移"
+    if restored:
+        measured += f"，其中 {restored} 对地砖纹理重复、按求出的速度补齐整格"
+    if together:
+        measured += f"；速度与另外 {together} 段直道一起求出"
+    if confidence >= ready:
+        state = "可用"
+    elif kept < 2:
+        state = "还需再测一段速度一致的直道"
     else:
-        now = "攒满 3 段后取中位数作匀速"
+        state = "各段速度相差较大，需要再多测几段"
     return (
-        f"{label}匀速 #{index}：{seconds:.2f}s 走了 {tiles * px_per_tile:.0f}px（{tiles:.2f} 格，测得 {pairs} 段地面位移），"
-        f"速度 {speed * px_per_tile:.0f}px/s（{speed:.2f} 格/s）；档案里{label}匀速段共 {kept} 段，{now}。"
+        f"{label}匀速 #{index}：{seconds:.2f}s 走了 {tiles * px_per_tile:.0f}px（{tiles:.2f} 格，{measured}），"
+        f"速度 {speed * px_per_tile:.0f}px/s（{speed:.2f} 格/s）；档案里{label}匀速段共 {kept} 段，中位数 "
+        f"{median_speed * px_per_tile:.0f}px/s（{median_speed:.2f} 格/s），已作为{label}匀速，置信度 {confidence:.2f}"
+        f"（{state}）。"
     )
 
 
