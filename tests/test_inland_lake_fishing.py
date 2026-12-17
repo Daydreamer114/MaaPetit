@@ -1889,7 +1889,7 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             patch.object(ilf, "get_inland_segmenter", return_value=fake_seg),
             patch.object(ilf, "get_fish_detector", return_value=object()),
             patch.object(ilf, "detect_inland_fish_shadows", return_value=[fish]) as mock_det,
-            patch.object(ilf, "is_ready_to_cast_inland", return_value=True),
+            patch.object(ilf, "split_ready_inland", side_effect=lambda fishes, **_kw: (list(fishes), [])),
             patch.object(ilf, "_confirm_inland_fish", return_value=(fish, frame)),
             patch.object(ilf, "_run_confirmed_school_session", side_effect=_fake_school),
             patch.object(ilf, "ensure_fishing_rod_equipped", return_value=True),

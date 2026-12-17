@@ -172,7 +172,7 @@ Pond Auto-Fishing relies primarily on local AI semantic segmentation for water a
 | --- | --- |
 | Log says no white line was found under the character | Stand on the white line and rotate the camera so the line runs up the screen before starting; make sure no tree crown hides the line ahead. |
 | Turns around or stops halfway | Check whether a tile is missing the Green Field print, was paved two tiles wide, or is hidden by tree crowns or furniture. |
-| Sees fish shadows but does not cast or falls short | Make sure the white line is paved right against the pond edge (the natural 0.5-tile offset, without stepping back extra tiles) and loop around wide ponds. |
+| Sees fish shadows but does not cast or falls short | Make sure the white line is paved right against the pond edge (the natural 0.5-tile offset, without stepping back extra tiles) and loop around wide ponds. In the bundle from **Settings → Debug → Export Logs**, lines starting with `[鱼塘候选]` record, for each fish that was not cast at, the step it stopped at and the reason (for example a skip zone after a failed cast, outside the cast range, or a failed second-frame check). Include them when reporting. |
 | Issues near bridges or grass dividers | Do not run the white line over wooden bridges; grass land bridges between adjacent ponds are separated automatically. |
 | Occasional white-line loss at dusk or night | Verify **In-game Daylight** matches your Weather Clock setting and remove bright white furniture beside the track. |
 | Missed fish, bank snags, or wrong turns | Enable **Developer Mode** under **Settings → Debug**, reproduce once, and send the bundle from **Settings → Debug → Export Logs**. |

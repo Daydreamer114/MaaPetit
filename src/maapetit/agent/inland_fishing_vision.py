@@ -13,7 +13,9 @@ Registration-free module safe to import from actions and unit tests.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 import math
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -62,6 +64,26 @@ _RIPPLE_WHITE_V_MIN: int = 140
 _RIPPLE_MIN_RATIO: float = 0.11
 
 SkipZone = tuple[float, float, float]  # (cx, cy, expire_at_monotonic)
+
+InlandReadyRejectReason = Literal["land_barrier", "ready_band"]
+InlandRejectReason = Literal["quality", "min_y", "max_dist", "skip_zone", "land_barrier", "ready_band"]
+
+
+@dataclass(frozen=True)
+class InlandRejection:
+    """A detected fish the cast decision dropped, with the first rule that rejected it."""
+
+    fish: FishShadow
+    reason: InlandRejectReason
+    skip_left_s: float | None = None
+
+
+@dataclass(frozen=True)
+class InlandCandidateScreen:
+    """Castable fish in cast-priority order, plus every fish the coarse screen dropped."""
+
+    castable: list[FishShadow]
+    rejected: list[InlandRejection]
 
 
 def _build_inland_exclusion_mask(
@@ -251,15 +273,54 @@ def detect_inland_fish_shadows(
     return filtered
 
 
-def _inland_cast_priority_key(fish: FishShadow, *, prioritize_gold: bool) -> tuple[int, float, float]:
-    """Rank ready inland fish bottom-to-top within each quality tier.
+def inland_cast_priority_key(fish: FishShadow, *, target_quality: str) -> tuple[int, float, float]:
+    """Rank castable inland fish bottom-to-top within each quality tier (lower sorts first).
 
     Patrol always advances upward (`-y`), so fish lower on screen (larger `cy`) will scroll out
     of view first if we step forward, whereas fish higher on screen lie along our upcoming path.
     """
+    prioritize_gold = str(target_quality or "all").strip().lower() == "gold_priority"
     tier = 0 if (prioritize_gold and fish.is_gold) else 1
     score = float(fish.dist_to_player) - float(fish.cy) * INLAND_BOTTOM_FIRST_Y_WEIGHT
     return (tier, score, float(fish.dist_to_player))
+
+
+def screen_inland_candidates(
+    fishes: Sequence[FishShadow],
+    *,
+    target_quality: str = "all",
+    skip_zones: Iterable[SkipZone] = (),
+    now: float = 0.0,
+) -> InlandCandidateScreen:
+    """Apply quality policy, cast-reach limits, active spatial skip zones, and bottom-to-top ordering.
+
+    Every dropped fish comes back with the first rule that rejected it, so diagnostics report the
+    exact branch the cast decision took.
+    """
+    active_zones = [(zx, zy, exp) for zx, zy, exp in skip_zones if exp > now]
+    ranked = select_fish_shadows(list(fishes), target_quality=target_quality)
+    kept = {id(fish) for fish in ranked}
+    rejected = [InlandRejection(fish, "quality") for fish in fishes if id(fish) not in kept]
+    out: list[FishShadow] = []
+    for fish in ranked:
+        # Negated comparisons reject NaN coordinates too.
+        if not (fish.cy >= INLAND_FISH_MIN_Y):
+            rejected.append(InlandRejection(fish, "min_y"))
+            continue
+        if not (fish.dist_to_player <= INLAND_FISH_MAX_DIST_PX):
+            rejected.append(InlandRejection(fish, "max_dist"))
+            continue
+        zone_left = [
+            exp - now
+            for zx, zy, exp in active_zones
+            if math.hypot(fish.cx - zx, fish.cy - zy) <= SKIP_ZONE_RADIUS_PX
+        ]
+        if zone_left:
+            rejected.append(InlandRejection(fish, "skip_zone", skip_left_s=max(zone_left)))
+            continue
+        out.append(fish)
+    out.sort(key=lambda f: inland_cast_priority_key(f, target_quality=target_quality))
+    return InlandCandidateScreen(out, rejected)
 
 
 def filter_castable_inland_fishes(
@@ -269,19 +330,10 @@ def filter_castable_inland_fishes(
     skip_zones: Iterable[SkipZone] = (),
     now: float = 0.0,
 ) -> list[FishShadow]:
-    """Apply quality policy, cast-reach limits, active spatial skip zones, and bottom-to-top ordering."""
-    active_zones = [(zx, zy) for zx, zy, exp in skip_zones if exp > now]
-    ranked = select_fish_shadows(list(fishes), target_quality=target_quality)
-    out: list[FishShadow] = []
-    for fish in ranked:
-        if not (fish.cy >= INLAND_FISH_MIN_Y and fish.dist_to_player <= INLAND_FISH_MAX_DIST_PX):
-            continue
-        if any(math.hypot(fish.cx - zx, fish.cy - zy) <= SKIP_ZONE_RADIUS_PX for zx, zy in active_zones):
-            continue
-        out.append(fish)
-    prioritize_gold = str(target_quality or "all").strip().lower() == "gold_priority"
-    out.sort(key=lambda f: _inland_cast_priority_key(f, prioritize_gold=prioritize_gold))
-    return out
+    """Return the castable fish of `screen_inland_candidates`, in cast-priority order."""
+    return screen_inland_candidates(
+        fishes, target_quality=target_quality, skip_zones=skip_zones, now=now
+    ).castable
 
 
 def is_fish_separated_by_land_barrier(
@@ -357,15 +409,42 @@ def is_fish_separated_by_land_barrier(
     return False
 
 
+def inland_ready_reject_reason(
+    fish: FishShadow, *, water_mask: Frame | None = None
+) -> InlandReadyRejectReason | None:
+    """Return why the fish is not ready to cast, or None inside the asymmetric cast band.
+
+    The band is tight above for sunken ponds and unclipped below.
+    """
+    if is_fish_separated_by_land_barrier(fish, water_mask):
+        return "land_barrier"
+    if fish.cy >= INLAND_READY_MIN_Y and fish.dist_to_player <= INLAND_READY_MAX_DIST_PX:
+        return None
+    if fish.cy >= INLAND_SIDE_READY_MIN_Y and fish.dist_to_player <= INLAND_SIDE_READY_MAX_DIST_PX:
+        return None
+    if fish.cy >= INLAND_LOWER_READY_MIN_Y and fish.dist_to_player <= INLAND_LOWER_READY_MAX_DIST_PX:
+        return None
+    return "ready_band"
+
+
 def is_ready_to_cast_inland(fish: FishShadow, *, water_mask: Frame | None = None) -> bool:
     """Return True when the fish is inside the asymmetric cast band (tight upper for sunken ponds, unclipped lower)."""
-    if is_fish_separated_by_land_barrier(fish, water_mask):
-        return False
-    if fish.cy >= INLAND_READY_MIN_Y and fish.dist_to_player <= INLAND_READY_MAX_DIST_PX:
-        return True
-    if fish.cy >= INLAND_SIDE_READY_MIN_Y and fish.dist_to_player <= INLAND_SIDE_READY_MAX_DIST_PX:
-        return True
-    return fish.cy >= INLAND_LOWER_READY_MIN_Y and fish.dist_to_player <= INLAND_LOWER_READY_MAX_DIST_PX
+    return inland_ready_reject_reason(fish, water_mask=water_mask) is None
+
+
+def split_ready_inland(
+    fishes: Iterable[FishShadow], *, water_mask: Frame | None = None
+) -> tuple[list[FishShadow], list[InlandRejection]]:
+    """Split castable fish into the ready ones (order kept) and the rest with their reason."""
+    ready: list[FishShadow] = []
+    rejected: list[InlandRejection] = []
+    for fish in fishes:
+        reason = inland_ready_reject_reason(fish, water_mask=water_mask)
+        if reason is None:
+            ready.append(fish)
+        else:
+            rejected.append(InlandRejection(fish, reason))
+    return ready, rejected
 
 
 def inland_cancel_cooldown_s(cancel_reason: str | None) -> float:
