@@ -19,6 +19,7 @@ from maapetit.agent.navigation.camera_yaw import GROUND_FORESHORTENING
 from maapetit.agent.navigation.line_contour import LineContour2DPlan, white_line_corner_ahead_px
 from maapetit.agent.pond_anticipation import (
     BRAKE_OUTCOME_TICKS,
+    BRAKE_TAP_MIN_HOLD_S,
     LATENCY_PRIOR_S,
     MAX_FRAME_AGE_S,
     OUTLIER_RESTART_STREAK,
@@ -461,6 +462,8 @@ class PondAnticipationLearningTests(unittest.TestCase):
         held = look.tap_hold_s("walk", 60.0)
         assert held is not None
         self.assertAlmostEqual(walk.hold_distance_px("walk", held), 60.0, delta=0.5)
+        # The slide alone goes further: still one tap the game registers, the walk model's minimum step.
+        self.assertEqual(look.tap_hold_s("walk", 10.0), BRAKE_TAP_MIN_HOLD_S)
         self.assertIsNone(_look(walk=None)[0].tap_hold_s("walk", 60.0))
 
     def test_sprint_hold_slows_down_only_for_fish_coming_into_range(self) -> None:

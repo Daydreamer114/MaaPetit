@@ -74,6 +74,8 @@ BRAKE_ENTRY_MARGIN_PX: float = 35.0
 BRAKE_TAP_MAX_PX: float = 140.0
 BRAKE_TAP_MIN_PX: float = 12.0
 BRAKE_TAP_MAX_S: float = 0.6
+# Shortest tap: the walk model counts any shorter one as its minimum step, and the game may miss a much shorter one.
+BRAKE_TAP_MIN_HOLD_S: float = 0.10
 # Let the slide end before the next frame measures it.
 BRAKE_SETTLE_S: float = 0.10
 # The walk model reports a stop once the slide is over and a frame has come in; give up on one after this many.
@@ -760,7 +762,10 @@ class PatrolAnticipation:
         return min(margin, 0.5 * max(0.0, band[1] - band[0]))
 
     def tap_hold_s(self, gait: Gait, distance_px: float) -> float | None:
-        """Seconds to hold `W` from standing to cover `distance_px` with the slide, or `None` without a walk model."""
+        """Seconds to hold `W` from standing to cover `distance_px` with the slide, or `None` without a walk model.
+
+        The shortest hold that gets there, never under `BRAKE_TAP_MIN_HOLD_S`.
+        """
         model = self.walk(gait)
         target = float(distance_px)
         if model is None or target <= 0.0:
@@ -774,7 +779,7 @@ class PatrolAnticipation:
                 lo = mid
             else:
                 hi = mid
-        return hi
+        return max(hi, BRAKE_TAP_MIN_HOLD_S)
 
     def fish_outlook(
         self,
