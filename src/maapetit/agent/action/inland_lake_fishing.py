@@ -2862,7 +2862,7 @@ def _load_camera_yaw(runtime: Runtime) -> tuple[CameraYawProfile | None, CameraY
             f"已开启「镜头旋转标定（实验）」，但{camera_yaw_status_message(status, resolution, profile)}{fallback}"
         )
         return (None, None)
-    runtime.log(f"鱼塘巡逻按镜头旋转标定转向：{describe_camera_yaw_profile(profile)}。", detail=True)
+    runtime.log(f"镜头旋转标定（{resolution[0]}×{resolution[1]}）：{describe_camera_yaw_profile(profile)}。")
     return (profile, store)
 
 
@@ -3210,9 +3210,7 @@ def run_inland_lake_fishing(
             )
         else:
             fp_zh = ""
-        yaw_zh = (
-            f"，镜头按标定每度 {camera_yaw.counts_per_deg:.2f} 计数转向" if camera_yaw is not None else ""
-        )
+        yaw_zh = "，镜头按旋转标定转向" if camera_yaw is not None else ""
         runtime.log(
             f"鱼塘自动钓鱼已启动（{stop_policy.startup_target_note()}，抛竿策略：{cast_strategy.label_zh}，"
             f"{quality_zh}，{end_mode_zh}，{sprint_zh}{fp_zh}{yaw_zh}；"

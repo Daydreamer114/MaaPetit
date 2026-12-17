@@ -431,6 +431,8 @@ class CameraYawStore:
 def describe_camera_yaw_profile(profile: CameraYawProfile) -> str:
     """One line on a saved profile, for the logs."""
     text = f"每度 {profile.counts_per_deg:.2f} 计数，置信度 {profile.confidence:.0%}"
+    if profile.checks:
+        text += f"，校验转动的偏差不超过 {max(abs(v) for v in profile.checks.values()):.1f}°"
     anchor = profile.calibrated_counts_per_deg
     if profile.refined_sessions > 0 and anchor:
         text += f"，巡逻中已微调 {profile.refined_sessions} 次（{profile.counts_per_deg / anchor - 1.0:+.1%}）"

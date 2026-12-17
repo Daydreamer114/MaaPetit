@@ -1164,17 +1164,56 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                 self.assertLessEqual(abs(world.wy + 5.0), 0.3)
                 started = next(line for line in world.logs if line.startswith("鱼塘自动钓鱼已启动"))
                 if switch and saved:
-                    self.assertIn("镜头按标定每度 17.20 计数转向", started)
+                    self.assertIn("镜头按旋转标定转向", started)
+                    self.assertIn("镜头旋转标定（1280×720）：每度 17.20 计数，置信度 95%。", world.logs)
                     # One corner is too few turns to refine it: the file is left alone.
                     self.assertEqual(store.path.read_bytes(), before)
                 else:
-                    self.assertNotIn("镜头按标定", started)
+                    self.assertNotIn("镜头按旋转标定", started)
                 if switch and not saved:
                     self.assertTrue(any("还没有镜头旋转标定" in line for line in world.logs), world.logs)
                     self.assertFalse(store.path.exists())
                 if not switch:
                     self.assertFalse(any("镜头旋转标定" in line for line in world.logs))
                     self.assertEqual(store.path.read_bytes(), before)
+
+    def test_issue_769_the_calibration_in_use_is_shown_with_its_confidence_and_check_turns(self) -> None:
+        profile = CameraYawProfile(
+            counts_per_deg=17.4,
+            calibrated_counts_per_deg=17.2,
+            confidence=0.93,
+            checks={"+90": 0.2, "-360": -0.4},
+            pointer=(10, False),
+            calibrated_at="2026-12-17T10:00:00",
+            refined_sessions=2,
+        )
+        with (
+            tempfile.TemporaryDirectory() as data_dir,
+            patch.dict(os.environ, {"MAAPETIT_DATA_DIR": data_dir}),
+            patch.object(ilf, "current_pointer_settings", return_value=(10, False)),
+        ):
+            self.assertTrue(CameraYawStore((2560, 1440)).save(profile))
+            logs: list[tuple[str, bool]] = []
+            runtime = SimpleNamespace(
+                controller=SimpleNamespace(resolution=(2560, 1440)),
+                frame_viewport=None,
+                log=lambda text, detail=False, **_kw: logs.append((text, detail)),
+            )
+            loaded, store = ilf._load_camera_yaw(runtime)
+        self.assertIsNotNone(store)
+        assert loaded is not None
+        self.assertAlmostEqual(loaded.counts_per_deg, 17.4)
+        # Shown in the log panel (not only the detail log), so the calibration in use can be checked each run.
+        self.assertEqual(
+            logs,
+            [
+                (
+                    "镜头旋转标定（2560×1440）：每度 17.40 计数，置信度 93%，校验转动的偏差不超过 0.4°，"
+                    "巡逻中已微调 2 次（+1.2%），标定于 2026-12-17 10:00:00。",
+                    False,
+                )
+            ],
+        )
 
     def test_issue_769_unusable_calibrations_are_reported_and_not_used(self) -> None:
         good = CameraYawProfile(counts_per_deg=17.2, confidence=0.95, pointer=(10, False))
