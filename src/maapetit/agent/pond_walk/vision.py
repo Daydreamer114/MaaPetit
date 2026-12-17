@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 import math
 import statistics
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -114,6 +115,47 @@ class GroundShift:
     ambiguous: bool = False
     realigned: bool = False
     unresolved: bool = False
+
+
+# Why `measure_ground_shift` gave no shift: too little textured ground in the earlier frame, too few patches
+# matching near the centers searched, the shift known only up to whole tiles (and not asked for), or the whole-tile
+# neighbour chosen not matching on its own.
+ShiftFailure = Literal["texture", "match", "unresolved", "neighbour"]
+
+
+@dataclass
+class ShiftDiagnostics:
+    """What `measure_ground_shift` saw on one frame pair, for the log; filled in when passed.
+
+    `patches`: textured ground patches of the earlier frame to measure with. Of those, near the center searched
+    last: `matched`; and the ones left out, for a best score under `_MIN_SCORE` (`low_score`), for a second peak
+    about as high in the search window (`double_peak`: the ground repeats within it), or for landing off usable
+    ground (`off_ground`). `median_score`: the matched ones' median score. `alias_scores`: the median score at the
+    shift found and at the best whole-tile neighbour; `alias_ties`: neighbours that matched about as well (the
+    ground repeats tile by tile). `frame_diff`: the mean gray-level difference of the two frames' usable ground
+    (about 0: the same picture twice). `reason`: why there is no shift, `None` when there is one.
+    """
+
+    patches: int = 0
+    matched: int = 0
+    low_score: int = 0
+    double_peak: int = 0
+    off_ground: int = 0
+    median_score: float | None = None
+    alias_scores: tuple[float, float] | None = None
+    alias_ties: int = 0
+    frame_diff: float | None = None
+    reason: ShiftFailure | None = None
+
+
+@dataclass
+class _MatchTally:
+    """How the patches of one search fared (`ShiftDiagnostics`)."""
+
+    low_score: int = 0
+    double_peak: int = 0
+    off_ground: int = 0
+    scores: list[float] = field(default_factory=list)
 
 
 def _alias_trusted(prediction_sigma_px: float, tile_px: tuple[float, float]) -> bool:
@@ -261,20 +303,26 @@ def _match_patches(
     patches: Sequence[tuple[int, int]],
     center: tuple[float, float],
     radius_px: tuple[float, float],
+    tally: _MatchTally | None = None,
 ) -> list[tuple[float, float, float, float, float]]:
-    """`(cx, cy, u, v, score)` per matched patch, screen px; `(u, v)` is the patch's shift."""
+    """`(cx, cy, u, v, score)` per matched patch, screen px; `(u, v)` is the patch's shift. `tally` counts how
+    every patch fared."""
     rx = max(3, int(math.ceil(radius_px[0] / _SCALE)))
     ry = max(3, int(math.ceil(radius_px[1] / _SCALE)))
     out: list[tuple[float, float, float, float, float]] = []
     for x0, y0 in patches:
         win = _window(cur, x0, y0, center, rx, ry)
         if win is None:
+            if tally is not None:
+                tally.off_ground += 1
             continue
         cx0, cy0, cx1, cy1 = win
         patch = prev.gray[y0 : y0 + PATCH_H, x0 : x0 + PATCH_W]
         res = np.asarray(cv2.matchTemplate(cur.gray[cy0:cy1, cx0:cx1], patch, cv2.TM_CCOEFF_NORMED), dtype=np.float32)
         _, best, _, loc = cv2.minMaxLoc(res)
         if not math.isfinite(best) or best < _MIN_SCORE:
+            if tally is not None:
+                tally.low_score += 1
             continue
         bx, by = int(loc[0]), int(loc[1])
         # A second peak almost as good (a featureless strip, a texture repeating inside the window) makes the
@@ -283,13 +331,19 @@ def _match_patches(
         suppressed[max(0, by - 4) : by + 5, max(0, bx - 4) : bx + 5] = -1.0
         second = float(suppressed.max()) if suppressed.size else -1.0
         if best - second < _MIN_MARGIN:
+            if tally is not None:
+                tally.double_peak += 1
             continue
         mx, my = _subpixel(res, bx, by)
         tx, ty = cx0 + mx, cy0 + my
         if not _landing_ok(cur, tx, ty):
+            if tally is not None:
+                tally.off_ground += 1
             continue
         u, v = (tx - x0) * _SCALE, (ty - y0) * _SCALE
         out.append(((x0 + PATCH_W / 2.0) * _SCALE, (y0 + PATCH_H / 2.0) * _SCALE, u, v, float(best)))
+        if tally is not None:
+            tally.scores.append(float(best))
     return out
 
 
@@ -441,9 +495,10 @@ def _alias_choice(
     found: tuple[float, float],
     predicted: tuple[float, float],
     tile_px: tuple[float, float],
+    diag: ShiftDiagnostics | None = None,
 ) -> tuple[tuple[float, float] | None, bool, bool]:
     """Which whole-tile neighbour of `found` the ground is: `(where it matched, ambiguous, realigned)`, the
-    first `None` when it is `found` itself.
+    first `None` when it is `found` itself. `diag` gets the scores compared.
 
     The camera need not face along the tile rows: up to `_LATTICE_TILT_DEG` off, a tile over lies a little
     across as well, so a neighbour is looked for that much around its nominal place.
@@ -478,6 +533,10 @@ def _alias_choice(
         chosen = best
     top_score = found_at[chosen][0]
     ties = [key for key in found_at if key != chosen and found_at[key][0] >= top_score - ALIAS_MARGIN]
+    if diag is not None:
+        others = [score for key, (score, _) in found_at.items() if key != (0, 0)]
+        diag.alias_scores = (base, max(others)) if others else None
+        diag.alias_ties = len(ties)
     if not ties:
         return (None if chosen == (0, 0) else found_at[chosen][1], False, realigned)
     # The ground repeats: of the candidates that match about as well, the one nearest the expected shift.
@@ -500,23 +559,33 @@ def measure_ground_shift(
     rotation_deg: float = 0.0,
     prediction_sigma_px: float | None = None,
     keep_unresolved: bool = False,
+    diag: ShiftDiagnostics | None = None,
 ) -> GroundShift | None:
     """Ground shift from `prev` to `cur` near `predicted`; `None` when unclear.
 
     `search_px`: how far from `predicted` the whole-view correlation may place the shift. `rotation_deg`: the
     known camera turn between the frames (right positive). `prediction_sigma_px`: how good `predicted` is; on
     repeating ground a shift is only taken from it while this is well under half a tile, else it is `None`, or
-    with `keep_unresolved` the candidate nearest `predicted`, flagged `unresolved`.
+    with `keep_unresolved` the candidate nearest `predicted`, flagged `unresolved`. `diag` gets what was seen,
+    and why there is no shift.
     """
     sx, sy = float(tile_px[0]), float(tile_px[1])
     if sx <= 0.0 or sy <= 0.0:
         return None
+    if diag is not None:
+        both = prev.valid & cur.valid
+        if both.any():
+            diag.frame_diff = float(np.abs(prev.gray[both] - cur.gray[both]).mean())
     turn = float(rotation_deg) if math.isfinite(rotation_deg) else 0.0
     src = _rotated(prev, turn, (sx, sy)) if abs(turn) >= _MIN_DEROTATE_DEG else prev
     # Every usable patch, best textured first: the first `_MAX_PATCHES` measure, any may judge whole tiles.
     pool = _select_patches(src, limit=len(_GRID_X) * len(_GRID_Y))
     patches = pool[:_MAX_PATCHES]
+    if diag is not None:
+        diag.patches = len(patches)
     if len(patches) < max(2, min_patches):
+        if diag is not None:
+            diag.reason = "texture"
         return None
     pred = (float(predicted[0]), float(predicted[1]))
     radius = max(12.0, min(110.0, float(search_px)))
@@ -529,14 +598,25 @@ def measure_ground_shift(
     centers.append((pred, safe))
     shift: GroundShift | None = None
     for center, rad in centers:
-        shift = _fit_shift(_match_patches(src, cur, patches, center, rad), tile_px=(sx, sy), min_patches=min_patches)
+        tally = _MatchTally() if diag is not None else None
+        shift = _fit_shift(
+            _match_patches(src, cur, patches, center, rad, tally), tile_px=(sx, sy), min_patches=min_patches
+        )
+        if diag is not None and tally is not None:
+            diag.matched = len(tally.scores)
+            diag.low_score, diag.double_peak, diag.off_ground = tally.low_score, tally.double_peak, tally.off_ground
+            diag.median_score = float(statistics.median(tally.scores)) if tally.scores else None
         if shift is not None:
             break
     if shift is None:
+        if diag is not None:
+            diag.reason = "match"
         return None
-    other, ambiguous, realigned = _alias_choice(src, cur, pool, (shift.dx, shift.dy), pred, (sx, sy))
+    other, ambiguous, realigned = _alias_choice(src, cur, pool, (shift.dx, shift.dy), pred, (sx, sy), diag)
     unresolved = ambiguous and prediction_sigma_px is not None and not _alias_trusted(prediction_sigma_px, (sx, sy))
     if unresolved and not keep_unresolved:
+        if diag is not None:
+            diag.reason = "unresolved"
         return None
     if other is not None:
         center = other
@@ -546,6 +626,8 @@ def measure_ground_shift(
             min_patches=min_patches,
         )
         if moved is None:
+            if diag is not None:
+                diag.reason = "neighbour"
             return None
         shift = moved
     return GroundShift(
@@ -595,6 +677,8 @@ __all__ = [
     "PATCH_W",
     "FramePrep",
     "GroundShift",
+    "ShiftDiagnostics",
+    "ShiftFailure",
     "corner_ahead_px",
     "measure_ground_shift",
     "prepare_frame",

@@ -21,7 +21,8 @@ Times are `time.perf_counter()` seconds (the clock is injectable for tests); dis
 are 1280x720 screen px along the camera's forward axis (the screen's vertical) unless stated otherwise.
 
 Everything the tracker reports goes to the log file only (testers export it): one line per start-to-stop run
-and per release-to-stop measurement while running, and `summary_lines` at the end.
+and per release-to-stop measurement while running (calibrating, also one per frame pair: `pairs.pair_line`),
+and `summary_lines` at the end.
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ import math
 from pathlib import Path
 import statistics
 import time
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, NamedTuple, TypeVar, cast
 
 from maapetit.agent.img_types import Frame
 from maapetit.agent.inland_ai import InlandSegResult
@@ -73,7 +74,14 @@ from maapetit.agent.pond_walk.report import (
     run_line,
     view_line,
 )
-from maapetit.agent.pond_walk.vision import FramePrep, measure_ground_shift, prepare_frame
+from maapetit.agent.pond_walk.pairs import PairNote, PairStats, pair_line
+from maapetit.agent.pond_walk.vision import (
+    ALIAS_TRUST_FRACTION,
+    FramePrep,
+    ShiftDiagnostics,
+    measure_ground_shift,
+    prepare_frame,
+)
 from maapetit.agent.task_control import TaskStopped
 from maapetit.agent.tree_chopping_vision import GRID_STEP_X, GRID_STEP_Y
 
@@ -334,6 +342,17 @@ class _CruiseWindow:
     complete: bool = False
 
 
+class _Capture(NamedTuple):
+    """A frame noted on capture, not processed yet: when the capture returned, the task clock then, how long it
+    took (s, when the caller said), and whether it was a near frame (`note_capture`)."""
+
+    frame: Frame
+    t: float
+    session_t: float | None
+    capture_s: float | None
+    probe: bool
+
+
 @dataclass
 class _FrameRec:
     prep: FramePrep | None
@@ -345,6 +364,9 @@ class _FrameRec:
     unmeasured: int
     # The task clock at the capture (pause-adjusted), to tell a task pause from a long gap between frames.
     session_t: float | None = None
+    # How long its capture took (s, when the caller said), and whether it was a near frame (for the pair log).
+    capture_s: float | None = None
+    probe: bool = False
 
 
 @dataclass
@@ -380,6 +402,18 @@ class _SessionCounts:
     cruise: int = 0
     cruise_dropped: int = 0
     cruise_unresolved: int = 0
+
+
+def _fit_text(fit: CruiseFit | None) -> str:
+    """For the log: the speed that explains a stretch best and the best other, and how far apart they fit."""
+    if fit is None:
+        return "画面位移不够求速度"
+    text = f"最可能 {fit.speed_px_s:.0f}px/s"
+    if fit.runner_up_px_s is not None and math.isfinite(fit.margin):
+        text += (
+            f"，其次 {fit.runner_up_px_s:.0f}px/s，两者拟合差距 {fit.margin:.1f}，{MIN_MARGIN:.0f} 以上才算唯一"
+        )
+    return text
 
 
 class PondWalkTracker:
@@ -427,7 +461,7 @@ class PondWalkTracker:
         self._run: _Run | None = None
         self._prev_trace: tuple[float, KinematicTrace, tuple[float, float]] | None = None
         self._rest_since = -math.inf
-        self._pending: tuple[Frame, float, float | None] | None = None
+        self._pending: _Capture | None = None
         self._last: _FrameRec | None = None
         self._last_frame_obj: Frame | None = None
         self._frames: deque[_FrameRec] = deque(maxlen=40)
@@ -450,6 +484,8 @@ class PondWalkTracker:
         self._cruise: _CruiseWindow | None = None
         self._pending_cruise: dict[Gait, list[_CruiseWindow]] = {}
         self._session_cruise: list[tuple[Gait, float, float]] = []
+        # The session's frame pairs, for the summary (`pairs.PairStats`).
+        self.pair_stats = PairStats()
         self._update_confidence()
 
     # -- factory --------------------------------------------------------------------------------------
@@ -742,8 +778,8 @@ class PondWalkTracker:
         t = self.clock()
         if frame is not None and frame is self._last_frame_obj and self._last is not None:
             t = self._last.t
-        elif frame is not None and self._pending is not None and frame is self._pending[0]:
-            t = self._pending[1]
+        elif frame is not None and self._pending is not None and frame is self._pending.frame:
+            t = self._pending.t
         if t < self._last_toggle_at + SPRINT_READ_GRACE_S:
             return
         run = self._run
@@ -793,14 +829,20 @@ class PondWalkTracker:
 
     # -- hooks: frames --------------------------------------------------------------------------------
     @_guarded(None)
-    def note_capture(self, frame: Frame | None) -> None:
-        """Call right after `runtime.capture()` returns."""
+    def note_capture(self, frame: Frame | None, *, capture_s: float | None = None, probe: bool = False) -> None:
+        """Call right after `runtime.capture()` returns. `capture_s`: how long the capture took, for the log.
+        `probe`: a frame taken for the walk model alone (the calibration task's near frames): it need not be
+        observed, the next frame noted or observed processes it."""
         if frame is None:
             return
         now = self.clock()
         if self._pending is not None:
             self._flush_pending()
-        self._pending = (frame, now, self._session_now())
+        took = None
+        if capture_s is not None and math.isfinite(capture_s) and capture_s >= 0.0:
+            took = float(capture_s)
+        self._pending = _Capture(frame, now, self._session_now(), took, bool(probe))
+        self.pair_stats.add_capture(took)
         self.last_frame_captured_at = now
 
     @_guarded(None)
@@ -824,10 +866,9 @@ class PondWalkTracker:
             self._reconcile_forward(bool(walking))
         if frame is self._last_frame_obj:
             pass  # flushed already (a release needed it first): only the line reading is new
-        elif self._pending is not None and frame is self._pending[0]:
-            _, t, session_t = self._pending
-            self._pending = None
-            self._process(frame, t, True, seg, session_t)
+        elif self._pending is not None and frame is self._pending.frame:
+            pending, self._pending = self._pending, None
+            self._process(frame, pending.t, True, seg, pending.session_t, pending.capture_s, pending.probe)
         else:
             if self._pending is not None:
                 self._flush_pending()
@@ -925,9 +966,8 @@ class PondWalkTracker:
     def _flush_pending(self) -> None:
         if self._pending is None:
             return
-        frame, t, session_t = self._pending
-        self._pending = None
-        self._process(frame, t, True, None, session_t)
+        pending, self._pending = self._pending, None
+        self._process(pending.frame, pending.t, True, None, pending.session_t, pending.capture_s, pending.probe)
 
     def _reconcile_forward(self, walking: bool) -> None:
         held = "forward" in self._held
@@ -981,6 +1021,8 @@ class PondWalkTracker:
         time_known: bool,
         seg: InlandSegResult | None,
         session_t: float | None,
+        capture_s: float | None = None,
+        probe: bool = False,
     ) -> None:
         self.counts.frames += 1
         if self._cruise is not None and self._cruise.complete:
@@ -997,10 +1039,13 @@ class PondWalkTracker:
         excess_px: float | None = None
         side = self.params.side_scale
         sx, sy = self.tile_px
+        # What came of the pair with the frame before, for the log (`pairs`); none across a break.
+        note: PairNote | None = None
         if prev is not None:
             turn_px, pitch = self._pair_turn(prev.t, t)
             pred_r, pred_f = self._predicted_move(prev.t, t)
-            usable = not self._chain_broken and prev.prep is not None and prep is not None and not pitch
+            comparable = not self._chain_broken and prev.prep is not None and prep is not None
+            usable = comparable and not pitch
             if usable and self._ppd is not None:
                 usable = abs(turn_px) / self._ppd <= MAX_PAIR_TURN_DEG
             elif usable:
@@ -1008,6 +1053,14 @@ class PondWalkTracker:
             timed = time_known and prev.time_known and not paused
             # The gait this pair cruises in when it belongs to a steady stretch.
             steady = self._cruise_gait(prev.t, t) if (usable and timed and self._small_turn(turn_px)) else None
+            if comparable:
+                note = self._pair_note(prev, t, capture_s, probe, paused, steady)
+                if pitch:
+                    note.reason = "pitch"
+                elif not usable:
+                    note.reason = "turn"
+                    ppd_now = self._ppd if (self._ppd is not None and self._ppd > 0) else None
+                    note.turn = (abs(turn_px) / ppd_now, True) if ppd_now is not None else (abs(turn_px), False)
             cruise_step: _CruiseStep | None = None
             if usable and prev.prep is not None and prep is not None:
                 pred_dx, pred_dy = -pred_r * sx * side, pred_f * sy
@@ -1020,6 +1073,10 @@ class PondWalkTracker:
                 lead = self._cruise_lead(steady, t - prev.t) if steady is not None else None
                 if lead is not None:
                     pred_dy, sigma_pred = lead
+                diag = ShiftDiagnostics() if note is not None else None
+                if note is not None:
+                    note.pred_px, note.sigma_px, note.led = pred_dy, sigma_pred, lead is not None
+                    note.alias_limit_px = ALIAS_TRUST_FRACTION * 0.5 * min(sx, sy)
                 ppd = self._ppd if (self._ppd is not None and self._ppd > 0) else None
                 # The camera turn heard of (right positive), undone before matching when its size is known.
                 known_turn = turn_px / ppd if ppd is not None else 0.0
@@ -1032,11 +1089,23 @@ class PondWalkTracker:
                     rotation_deg=known_turn,
                     prediction_sigma_px=sigma_pred,
                     keep_unresolved=steady is not None,
+                    diag=diag,
                 )
                 # A turn of unknown size explains any swing of the ground; otherwise only the turn heard of.
                 unexplained = 0.0
                 if shift is not None and not (ppd is None and abs(turn_px) > 0.0):
                     unexplained = abs(shift.rotation_deg - known_turn)
+                if note is not None:
+                    note.diag, note.shift = diag, shift
+                    if shift is None:
+                        note.reason = (diag.reason if diag is not None else None) or "match"
+                    elif shift.quality < MIN_SHIFT_QUALITY:
+                        note.reason = "quality"
+                    elif unexplained > MAX_UNEXPLAINED_TURN_DEG:
+                        note.reason = "rotation"
+                        note.rotation = (shift.rotation_deg, known_turn)
+                    else:
+                        note.outcome = "wrapped" if shift.unresolved else "measured"
                 if (
                     shift is not None
                     and shift.quality >= MIN_SHIFT_QUALITY
@@ -1081,13 +1150,17 @@ class PondWalkTracker:
                 if paused:
                     run.flags.add("pause")
             self._cruise_pair(prev.t, t, steady, cruise_step)
+        if note is not None:
+            index = self.pair_stats.add(note)
+            if self.mode == "calibration":
+                self._log(pair_line(index, note))
         if measured:
             self.counts.measured += 1
         elif prev is not None and not self._chain_broken:
             self.counts.unmeasured += 1
         odo = (prev.odo if prev is not None else 0.0) + forward
         unmeasured = (prev.unmeasured if prev is not None else 0) + (0 if measured or prev is None else 1)
-        rec = _FrameRec(prep, t, time_known, odo, unmeasured, session_t)
+        rec = _FrameRec(prep, t, time_known, odo, unmeasured, session_t, capture_s, probe)
         self._last = rec
         self._last_frame_obj = frame
         self._frames.append(rec)
@@ -1104,6 +1177,31 @@ class PondWalkTracker:
                 rest_at = prev.t if (prev is not None and run.overrun_since is not None) else None
                 self._close_run(settled=True, rest_at=rest_at)
         self._resolve_releases(rec)
+
+    def _pair_note(
+        self,
+        prev: _FrameRec,
+        t: float,
+        capture_s: float | None,
+        probe: bool,
+        paused: bool,
+        steady: Gait | None,
+    ) -> PairNote:
+        """The pair note of frames `prev`..`t`, before measuring: when, the keys held then, and the gait."""
+        run = self._run
+        _, keys = self._keys_at(t)
+        return PairNote(
+            t_a=prev.t,
+            t_b=t,
+            probe_a=prev.probe,
+            probe_b=probe,
+            capture_a=prev.capture_s,
+            capture_b=capture_s,
+            held="forward" in keys,
+            gait=run.gait_at(prev.t) if run is not None else self._gait,
+            paused=paused,
+            steady=steady,
+        )
 
     # -- runs -----------------------------------------------------------------------------------------
     def _model_moving(self, run: _Run, t: float) -> bool:
@@ -1253,9 +1351,10 @@ class PondWalkTracker:
             return
         wrapped = sum(1 for s in window.steps if s.wrapped)
         pending.append(window)
+        missed = f"，另有 {window.gaps} 对未测出" if window.gaps else ""
         self._log(
             f"{label}匀速段暂缓（{seconds:.2f}s，测得 {len(window.steps)} 对画面位移，其中 {wrapped} 对地砖纹理重复、"
-            "只知不足一格的部分）：速度还不能唯一确定，等下一段直道一起求解。"
+            f"只知不足一格的部分{missed}）：速度还不能唯一确定（{_fit_text(fit)}），等下一段直道一起求解。"
         )
         if len(pending) > CRUISE_PENDING_MAX:
             self._drop_pending(pending.pop(0))
@@ -1263,8 +1362,10 @@ class PondWalkTracker:
     def _drop_pending(self, window: _CruiseWindow) -> None:
         self.counts.cruise_dropped += 1
         self.counts.cruise_unresolved += 1
+        fit = self._resolve([window], window.gait)
         self._log(
-            f"{GAIT_LABELS[window.gait]}匀速段不计（{window.t1 - window.t0:.2f}s）：与其他直道一起也求不出唯一的速度。"
+            f"{GAIT_LABELS[window.gait]}匀速段不计（{window.t1 - window.t0:.2f}s）：与其他直道一起也求不出唯一的速度"
+            f"（这段自己：{_fit_text(fit)}）。"
         )
 
     def _take_stretch(
@@ -1544,7 +1645,7 @@ class PondWalkTracker:
         if not waiting:
             return
         if self._pending is not None and any(
-            rec.ref_t is not None and rec.ref_t >= self._pending[1] - RELEASE_FRAME_MATCH_S for _, rec in waiting
+            rec.ref_t is not None and rec.ref_t >= self._pending.t - RELEASE_FRAME_MATCH_S for _, rec in waiting
         ):
             self._flush_pending()
         run = self._run
@@ -1687,6 +1788,7 @@ class PondWalkTracker:
             pos_parts.append(f"格距比例 {self.position.lattice_scale:.3f}")
         lines.append("位置估计：" + "，".join(pos_parts) + "。")
         lines.append(view_line(self.view, lattice_scale=self.position.lattice_scale, cam_px_per_deg=self._ppd))
+        lines.extend(self.pair_stats.summary_lines())
         if save_ok is True and saved_path is not None:
             lines.append(f"走路标定档案已保存：{saved_path}")
         elif save_ok is False:

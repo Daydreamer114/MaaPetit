@@ -40,7 +40,8 @@ class CruiseFit:
     """The speed that explains a stretch's pairs, and the pairs with their whole tiles restored.
 
     `seconds` / `px`: time and forward distance of the pairs that agree with the speed; `restored`: how many of
-    those were wrapped; `margin`: how much worse the best other speed does (`inf` when none competes).
+    those were wrapped; `margin`: how much worse the best other speed does (`inf` when none competes), and
+    `runner_up_px_s` that speed (`None` when none competes).
     """
 
     speed_px_s: float
@@ -54,6 +55,7 @@ class CruiseFit:
     # Whole tiles to add to each input pair (0 for outright pairs), and which pairs agree with the speed.
     tiles: tuple[int, ...]
     inliers: tuple[bool, ...]
+    runner_up_px_s: float | None = None
 
     @property
     def unique(self) -> bool:
@@ -108,8 +110,13 @@ def resolve_cruise(
     right = best
     while right < len(cost) - 1 and cost[right + 1] >= cost[right]:
         right += 1
-    others = np.concatenate([cost[:left], cost[right + 1 :]])
-    margin = float(others.min() - cost[best]) if others.size else math.inf
+    outside = np.concatenate([np.arange(0, left), np.arange(right + 1, len(cost))])
+    margin = math.inf
+    runner_up: float | None = None
+    if outside.size:
+        other = int(outside[int(np.argmin(cost[outside]))])
+        margin = float(cost[other] - cost[best])
+        runner_up = float(speeds[other])
     speed = float(speeds[best])
     sigma = _sigma_at(speed)
     tiles = np.where(wrapped, np.round((speed * dt - px) / period), 0.0)
@@ -140,6 +147,7 @@ def resolve_cruise(
         speed_sigma_px_s=speed_sigma,
         tiles=tuple(full_tiles),
         inliers=tuple(flags),
+        runner_up_px_s=runner_up,
     )
 
 

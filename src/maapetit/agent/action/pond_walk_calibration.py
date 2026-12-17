@@ -9,10 +9,12 @@ normal sprinting. The median speed of each gait becomes its cruise speed. A gait
 `MAX_STRAIGHTS_PER_GAIT` straights walked in its phase.
 
 While a stretch of the gait being measured is under way without a unique speed yet, an extra frame or two
-(`PROBES_WALK`, `PROBES_SPRINT`) is taken right before each patrol frame, `PROBE_SPACING_S` apart: pairs that
-short show the ground's shift outright even where it repeats tile by tile, which pins the speed of the stretch
-(`pond_walk.cruise`). The patrol then goes on at its own pace, the walk model measuring the later pairs of the
-stretch by that speed.
+(`PROBES_WALK`, `PROBES_SPRINT`) is taken right before each patrol frame, `PROBE_INTERVAL_S` from one capture to
+the next, the capture's own time included: pairs that short show the ground's shift outright even where it repeats
+tile by tile, which pins the speed of the stretch (`pond_walk.cruise`). The walk model processes such a frame only
+once the next one is in, so its own work does not widen the pair. The patrol then goes on at its own pace, the walk
+model measuring the later pairs of the stretch by that speed. Calibrating, the walk model logs every frame pair:
+how far apart, how long each capture took, how well the ground matched, and why a pair was not measured.
 
 How the character starts and stops is not tried out on its own: the walk model keeps learning it from the
 start-to-stop runs of this patrol and of pond fishing with the walk model on. The result goes to the same profile
@@ -58,11 +60,12 @@ MAX_MAX_SECONDS = 600.0
 # for the gait's confidence to reach `READY_CONFIDENCE`.
 STRETCHES_PER_GAIT = 2
 # Extra frames taken right before each patrol frame until a stretch has its speed, walking and sprinting (a
-# sprint stretch is shorter and its pairs farther apart); and how far apart (s) they are taken, which keeps such
-# a pair under half a tile at either gait while long enough to tell speeds apart (see the module docstring).
+# sprint stretch is shorter and its pairs farther apart); and the time (s) from one's capture returning to the
+# next's, which keeps such a pair under half a tile at either gait while long enough to tell speeds apart (see the
+# module docstring).
 PROBES_WALK = 1
 PROBES_SPRINT = 2
-PROBE_SPACING_S = 0.08
+PROBE_INTERVAL_S = 0.08
 # Give a gait up after this many straights walked in its phase without it calibrated (`counts.long_holds`).
 MAX_STRAIGHTS_PER_GAIT = 6
 # Give up on sprinting after more than this many patrol `Shift` taps without a frame showing sprint.
@@ -150,17 +153,24 @@ def _give_up_text(tracker: PondWalkTracker, gait: Gait) -> str:
     return f"{why}，{then}"
 
 
-def _probe(runtime: Runtime, tracker: PondWalkTracker, patrol: _ContinuousLinePatrol, count: int) -> None:
-    """`count` frames for the walk model alone right before the patrol's next one, `PROBE_SPACING_S` apart."""
+def _capture_timed(runtime: Runtime) -> tuple[Frame | None, float, float]:
+    """A frame, how long the capture took (s), and when it returned (task clock)."""
+    start = task_time.monotonic()
+    frame = runtime.capture()
+    returned = task_time.monotonic()
+    return (frame, max(0.0, returned - start), returned)
+
+
+def _probe(runtime: Runtime, tracker: PondWalkTracker, count: int) -> None:
+    """`count` frames for the walk model alone right before the patrol's next one, `PROBE_INTERVAL_S` from each to
+    the capture after it returning (the capture just taken stands for how long the next one takes). They are only
+    noted: the walk model processes each when the next frame comes."""
     for _ in range(count):
-        frame = runtime.capture()
+        frame, capture_s, returned = _capture_timed(runtime)
         if frame is None:
             return
-        taken = task_time.monotonic()
-        tracker.note_capture(frame)
-        tracker.observe(frame, walking=patrol.walking, cam_px_per_deg=patrol.cam_px_per_deg)
-        tracker.note_sprint_state(_shows_sprint(runtime, frame), frame=frame)
-        rest = PROBE_SPACING_S - (task_time.monotonic() - taken)
+        tracker.note_capture(frame, capture_s=capture_s, probe=True)
+        rest = PROBE_INTERVAL_S - (task_time.monotonic() - returned) - capture_s
         if rest > 0.0:
             runtime.sleep(rest)
 
@@ -261,12 +271,12 @@ def run_pond_walk_calibration(
             if tracker.failed:
                 runtime.log(f"走路模型内部出错，走路标定提前结束；{LOG_FILE_HINT}")
                 break
-            _probe(runtime, tracker, patrol, _probes_due(phase, patrol, tracker))
-            frame = runtime.capture()
+            _probe(runtime, tracker, _probes_due(phase, patrol, tracker))
+            frame, capture_s, _ = _capture_timed(runtime)
             if frame is None:
                 runtime.log("未获取到游戏画面，走路标定停止。")
                 break
-            tracker.note_capture(frame)
+            tracker.note_capture(frame, capture_s=capture_s)
             seg_res = _segment(frame)
             plan = _plan(frame, seg_res)
             tracker.observe(frame, plan=plan, seg=seg_res, walking=patrol.walking, cam_px_per_deg=patrol.cam_px_per_deg)

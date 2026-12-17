@@ -50,7 +50,7 @@ from maapetit.agent.pond_walk.profile import (
 )
 from maapetit.agent.pond_walk.report import cruise_text, error_lines, profile_report_lines
 from maapetit.agent.pond_walk.tracker import CRUISE_MIN_S, OVERRUN_POLL_S
-from maapetit.agent.pond_walk.vision import measure_ground_shift, prepare_frame
+from maapetit.agent.pond_walk.vision import ShiftDiagnostics, measure_ground_shift, prepare_frame
 from maapetit.agent.task_control import TaskStopped
 
 from .test_inland_lake_fishing import (
@@ -195,13 +195,16 @@ class _SimWalker:
                 self.run["switches"].append((self.clock(), gait))  # type: ignore[union-attr]
         self.tracker.note_sprint_toggle(want)
 
-    def capture(self) -> np.ndarray:
+    def capture(self, *, probe: bool = False) -> np.ndarray:
+        """A frame taken in 0.02 s and used 0.01 s on; a near frame (`probe`) is only noted, as the calibration
+        task does."""
         self.clock.advance(0.02)
         frame = self.render(self.y())
-        self.tracker.note_capture(frame)
+        self.tracker.note_capture(frame, capture_s=0.02, probe=probe)
         self.frame_y[round(self.clock(), 6)] = self.y()
         self.clock.advance(0.01)
-        self.tracker.observe(frame)
+        if not probe:
+            self.tracker.observe(frame)
         return frame
 
 
@@ -282,7 +285,7 @@ def _straights(
             walker.clock.advance(0.3 + rng.uniform(-jitter_s, jitter_s) - 0.03)
             n = probes if walker.tracker.cruise_needs_frames("walk") else 0
             for _ in range(n):
-                walker.capture()
+                walker.capture(probe=True)
                 walker.clock.advance(0.05)  # The next 0.08 s after this one.
             walker.capture()
             taken += n
@@ -604,6 +607,49 @@ class PondWalkVisionTests(unittest.TestCase):
                 self.assertAlmostEqual(shift.dy, 90.0, delta=1.5)
                 self.assertAlmostEqual(shift.rotation_deg, 5.0, delta=0.3)
 
+    def test_a_pair_not_measured_says_why(self) -> None:
+        flat = np.full((720, 1280, 3), 128, dtype=np.uint8)
+        a, b = prepare_frame(flat), prepare_frame(flat)
+        assert a is not None and b is not None
+        diag = ShiftDiagnostics()
+        self.assertIsNone(measure_ground_shift(a, b, predicted=(0.0, 0.0), search_px=40.0, diag=diag))
+        self.assertEqual((diag.reason, diag.frame_diff), ("texture", 0.0))
+        # Unrelated ground: every patch is accounted for, too few of them matched.
+        prev = prepare_frame(_render(10.0, 10.0))
+        other = prepare_frame(_render(40.0, 40.0))
+        assert prev is not None and other is not None
+        diag = ShiftDiagnostics()
+        self.assertIsNone(measure_ground_shift(prev, other, predicted=(0.0, 30.0), search_px=40.0, diag=diag))
+        self.assertEqual(diag.reason, "match")
+        self.assertLess(diag.matched, 3)
+        self.assertEqual(diag.patches, diag.matched + diag.low_score + diag.double_peak + diag.off_ground)
+        self.assertGreater(diag.low_score, 0)
+        assert diag.frame_diff is not None
+        self.assertGreater(diag.frame_diff, 5.0)
+        # Repeating tiles with the expected shift too unsure to pick the whole tiles.
+        ground = _tiled_ground(0.0)
+        prev, cur = prepare_frame(_ground_frame(ground, 0.0)), prepare_frame(_ground_frame(ground, 90.0))
+        assert prev is not None and cur is not None
+        diag = ShiftDiagnostics()
+        self.assertIsNone(
+            measure_ground_shift(
+                prev, cur, predicted=(0.0, 70.0), search_px=60.0, prediction_sigma_px=30.0, diag=diag
+            )
+        )
+        self.assertEqual(diag.reason, "unresolved")
+        self.assertIsNotNone(diag.alias_scores)
+        self.assertGreaterEqual(diag.alias_ties, 1)
+        self.assertGreaterEqual(diag.matched, 3)
+        # Measured: no reason, the patches that matched and how well.
+        diag = ShiftDiagnostics()
+        shift = measure_ground_shift(
+            prev, cur, predicted=(0.0, 84.0), search_px=60.0, prediction_sigma_px=10.0, diag=diag
+        )
+        assert shift is not None and diag.median_score is not None
+        self.assertIsNone(diag.reason)
+        self.assertGreaterEqual(diag.matched, shift.patches)
+        self.assertGreater(diag.median_score, 0.8)
+
     def test_featureless_or_missing_frames_are_not_measured(self) -> None:
         self.assertIsNone(prepare_frame(None))
         flat = np.full((720, 1280, 3), 128, dtype=np.uint8)
@@ -878,7 +924,10 @@ class PondWalkTrackerTests(unittest.TestCase):
         # Without probes, every pair 0.3 s: 330 and 580 px/s explain them as well.
         _straights(walker, 1, probes=0)
         self.assertEqual(tracker.cruise_count("walk"), 0)
-        self.assertTrue(any(line.startswith("步行匀速段暂缓（") for line in walker.logs))
+        held = [line for line in walker.logs if line.startswith("步行匀速段暂缓（")]
+        self.assertEqual(len(held), 1)
+        # The speeds that explain it about as well, for the log.
+        self.assertRegex(held[0], r"（最可能 \d+px/s，其次 \d+px/s，两者拟合差距 [\d.]+，12 以上才算唯一）")
         _straights(walker, 1, probes=1)
         lines = [line for line in walker.logs if line.startswith("步行匀速 #")]
         self.assertEqual(len(lines), 2)
@@ -892,7 +941,52 @@ class PondWalkTrackerTests(unittest.TestCase):
         walker.tracker.finish()
         self.assertEqual((walker.tracker.counts.cruise_dropped, walker.tracker.counts.cruise_unresolved), (1, 1))
         self.assertIn("作废 1 段（其中速度无法唯一确定 1 段）", walker.tracker.summary_lines()[1])
-        self.assertTrue(any(line.startswith("步行匀速段不计（") for line in walker.logs))
+        self.assertTrue(
+            any(line.startswith("步行匀速段不计（") and "（这段自己：最可能 " in line for line in walker.logs)
+        )
+
+    def test_calibrating_logs_every_frame_pair_and_why_one_was_not_measured(self) -> None:
+        walker = _SimWalker(tracker_kwargs={"mode": "calibration"}, render=_tiled_view)
+        tracker = walker.tracker
+        _straights(walker, 1, probes=1)
+        pairs = [line for line in walker.logs if line.startswith("画面对 #")]
+        self.assertEqual(len(pairs), tracker.pair_stats.count)
+        self.assertEqual(pairs[0][:6], "画面对 #1")
+        # A near pair: 0.08 s from capture to capture, how long each took, the shift expected and found.
+        near = [line for line in pairs if "（近帧→主帧）" in line]
+        self.assertTrue(near)
+        spacing = "：间隔 0.080s（截图耗时 20ms、20ms）；按住 W 步行，在步行匀速段内；预计前移 "
+        self.assertTrue(all(spacing in line for line in near))
+        self.assertTrue(any("；测得前移 " in line and " 块地面里 " in line for line in near))
+        # Patrol pairs 0.3 s apart on repeating tiles: right up to whole tiles only, or not measured, saying why.
+        self.assertTrue(any("（主帧→近帧）" in line for line in pairs))
+        self.assertTrue(any("；整格待定：读作前移 " in line and "留给匀速段按速度补齐整格" in line for line in pairs))
+        self.assertTrue(any("；未测出：整格不确定（地砖花纹重复：本格 " in line for line in pairs))
+        summary = tracker.summary_lines()
+        diagnosis = [line for line in summary if line.startswith("画面对诊断：近帧对 ")]
+        self.assertEqual(len(diagnosis), 1)
+        self.assertIn("间隔 0.080~0.080s，中位数 0.080s", diagnosis[0])
+        self.assertIn("；主帧对 ", diagnosis[0])
+        self.assertTrue(any(line.startswith("未测出的原因：") and "整格不确定 " in line for line in summary))
+        self.assertTrue(any("截图耗时中位数 20ms、最长 20ms" in line for line in summary))
+
+    def test_the_patrol_logs_only_the_summary_of_its_frame_pairs(self) -> None:
+        walker = _SimWalker(render=_tiled_view)
+        _straights(walker, 1, probes=0)
+        self.assertFalse(any(line.startswith("画面对 #") for line in walker.logs))
+        self.assertTrue(any(line.startswith("画面对诊断：主帧对 ") for line in walker.tracker.summary_lines()))
+
+    def test_the_same_picture_twice_is_called_out(self) -> None:
+        walker = _SimWalker(tracker_kwargs={"mode": "calibration"})
+        frame = walker.render(0.0)
+        for _ in range(2):
+            walker.clock.advance(0.1)
+            shot = frame.copy()
+            walker.tracker.note_capture(shot, capture_s=0.02)
+            walker.tracker.observe(shot)
+        line = next(line for line in walker.logs if line.startswith("画面对 #1"))
+        self.assertIn("两帧几乎一模一样（灰度平均差 0.00），截图可能没有更新", line)
+        self.assertTrue(any("两帧几乎一模一样 1 次" in line for line in walker.tracker.summary_lines()))
 
     def test_a_calibrated_speed_keeps_patrol_pairs_on_repeating_tiles_measured(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1490,6 +1584,8 @@ class _FakeWalkModel:
         # Per patrol frame: (frames taken right before it for the walk model alone, walking, sprinting, walk
         # stretches so far, whether extra frames were wanted for walking and for sprinting).
         self.frames: list[tuple[int, bool, bool, int, bool, bool]] = []
+        # Per frame noted: when its capture returned, how long it took, and whether it was a near frame.
+        self.captures: list[tuple[float, float | None, bool]] = []
         self._probes = 0
         self._streak = 0
         self._streak_gait = "walk"
@@ -1501,8 +1597,9 @@ class _FakeWalkModel:
     def finish_report(self) -> list[str]:
         return ["走路标定（实验性）本次"]
 
-    def note_capture(self, _frame: object) -> None:
-        pass
+    def note_capture(self, _frame: object, *, capture_s: float | None = None, probe: bool = False) -> None:
+        self.captures.append((self.game.clock() if self.game is not None else 0.0, capture_s, probe))
+        self._probes += int(probe)
 
     def _end_streak(self) -> None:
         if self._streak >= self.need[self._streak_gait]:
@@ -1511,9 +1608,6 @@ class _FakeWalkModel:
 
     def observe(self, _frame: object, *, plan: object = None, **_kw: object) -> None:
         self.observed += 1
-        if plan is None:
-            self._probes += 1
-            return
         game = self.game
         walking = game is not None and game.walking
         sprinting = game is not None and game.sprinting
@@ -1640,6 +1734,23 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
         )
         self.assertFalse(any("Shift" in text for text in shown))
         self.assertTrue(shown[-1].startswith("走路标定结束"))
+
+    def test_near_frames_are_the_probe_interval_apart_capture_included(self) -> None:
+        game = _SprintGame(_FakeClock())
+        model = _FakeWalkModel(game)
+        runtime, adapter, _logs, stack = _calibration_harness(game, model)
+        with stack:
+            self.assertTrue(pwc.run_pond_walk_calibration(runtime, adapter, {}))  # type: ignore[arg-type]
+        # Every capture said how long it took (0.02 s here).
+        for _at, took, _probe in model.captures:
+            assert took is not None
+            self.assertAlmostEqual(took, 0.02, places=9)
+        gaps = [b[0] - a[0] for a, b in zip(model.captures, model.captures[1:]) if a[2]]
+        self.assertGreater(len(gaps), 4)
+        for gap in gaps:
+            self.assertAlmostEqual(gap, pwc.PROBE_INTERVAL_S, places=9)
+        # Near frames are only noted: the walk model processes each when the next frame comes.
+        self.assertEqual(model.observed, sum(1 for *_, probe in model.captures if not probe))
 
     def test_sprinting_is_skipped_when_shift_never_takes(self) -> None:
         game = _SprintGame(_FakeClock(), sprint_takes=False)
