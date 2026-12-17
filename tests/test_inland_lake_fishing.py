@@ -54,6 +54,7 @@ from maapetit.agent.inland_fishing_vision import (
     is_ready_to_cast_inland,
     shift_skip_zones,
 )
+from maapetit.agent.navigation.camera_yaw import CameraYawLearner, CameraYawProfile, CameraYawStore
 from maapetit.agent.navigation.line_contour import (
     LineContour2DPlan,
     plan_white_line_contour_2d,
@@ -1122,6 +1123,102 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         # Then along the next leg on its line (to where its end comes in view), not on the grass outside it.
         self.assertGreater(world.wx, 4.0)
         self.assertLessEqual(abs(world.wy + 5.0), 0.25)
+
+    def _l_route_world(self) -> _VirtualTileWorld:
+        cells = {
+            **{(0, y): "path" for y in range(0, -6, -1)},
+            **{(x, -5): "path" for x in range(1, 7)},
+        }
+        world = _VirtualTileWorld(
+            cells,
+            start_xy=(0.0, 0.0),
+            axe_equipped=True,
+            enable_camera_yaw=True,
+            camera_yaw_deg=0.0,
+            route_style="line",
+        )
+        world.resolution = (1280, 720)
+        return world
+
+    def test_issue_769_camera_yaw_switch_uses_the_saved_calibration_from_the_start(self) -> None:
+        profile = CameraYawProfile(counts_per_deg=17.2, calibrated_counts_per_deg=17.2, confidence=0.95)
+        for switch, saved in ((True, True), (True, False), (False, True), (None, True)):
+            with (
+                self.subTest(switch=switch, saved=saved),
+                tempfile.TemporaryDirectory() as data_dir,
+                patch.dict(os.environ, {"MAAPETIT_DATA_DIR": data_dir}),
+                patch.object(ilf, "current_pointer_settings", return_value=None),
+            ):
+                store = CameraYawStore((1280, 720))
+                if saved:
+                    self.assertTrue(store.save(profile))
+                before = store.path.read_bytes() if saved else None
+                world = self._l_route_world()
+                params: dict[str, object] = {"route_end_mode": "stop", "max_grid_steps": 80, "no_catch_stop_minutes": 0}
+                if switch is not None:
+                    params["camera_yaw_calibration"] = switch
+                result = self._run_world(world, params=params, fish_detector_fn=lambda _frame: [], aim_side_effect=None)
+
+                self.assertEqual(result.stop_reason, "到达路线终点")
+                self.assertGreater(world.wx, 4.0)
+                self.assertLessEqual(abs(world.wy + 5.0), 0.3)
+                started = next(line for line in world.logs if line.startswith("鱼塘自动钓鱼已启动"))
+                if switch and saved:
+                    self.assertIn("镜头按标定每度 17.20 计数转向", started)
+                    # One corner is too few turns to refine it: the file is left alone.
+                    self.assertEqual(store.path.read_bytes(), before)
+                else:
+                    self.assertNotIn("镜头按标定", started)
+                if switch and not saved:
+                    self.assertTrue(any("还没有镜头旋转标定" in line for line in world.logs), world.logs)
+                    self.assertFalse(store.path.exists())
+                if not switch:
+                    self.assertFalse(any("镜头旋转标定" in line for line in world.logs))
+                    self.assertEqual(store.path.read_bytes(), before)
+
+    def test_issue_769_unusable_calibrations_are_reported_and_not_used(self) -> None:
+        good = CameraYawProfile(counts_per_deg=17.2, confidence=0.95, pointer=(10, False))
+        for case, profile, pointer, text in (
+            ("pointer", good, (14, False), "指针速度"),
+            ("confidence", CameraYawProfile(counts_per_deg=17.2, confidence=0.3), None, "置信度不足（30%）"),
+            ("resolution", None, None, "未能确定游戏画面分辨率"),
+        ):
+            with (
+                self.subTest(case=case),
+                tempfile.TemporaryDirectory() as data_dir,
+                patch.dict(os.environ, {"MAAPETIT_DATA_DIR": data_dir}),
+                patch.object(ilf, "current_pointer_settings", return_value=pointer),
+            ):
+                runtime = SimpleNamespace(
+                    controller=SimpleNamespace(resolution=(0, 0) if case == "resolution" else (2560, 1440)),
+                    frame_viewport=None,
+                    logs=[],
+                )
+                runtime.log = lambda text, **_kw: runtime.logs.append(text)
+                if profile is not None:
+                    CameraYawStore((2560, 1440)).save(profile)
+                self.assertEqual(ilf._load_camera_yaw(runtime), (None, None))
+                self.assertEqual(len(runtime.logs), 1)
+                self.assertIn(text, runtime.logs[0])
+                self.assertIn("本次沿用巡逻中实测的镜头速度", runtime.logs[0])
+
+    def test_issue_769_session_end_refines_the_saved_calibration(self) -> None:
+        with tempfile.TemporaryDirectory() as data_dir:
+            store = CameraYawStore((2560, 1440), path=Path(data_dir) / "p.json")
+            profile = CameraYawProfile(counts_per_deg=17.2, calibrated_counts_per_deg=17.2)
+            store.save(profile)
+            learner = CameraYawLearner(profile)
+            for _ in range(40):
+                learner.add(-500, -40.0, -40.0 + 500 / (17.2 * 1.01), 10.0, 10.0)
+            logs: list[str] = []
+            runtime = SimpleNamespace(log=lambda text, **_kw: logs.append(text))
+            ilf._save_camera_yaw_refinement(runtime, store, learner)  # type: ignore[arg-type]
+            saved = store.load()
+            assert saved is not None
+            self.assertAlmostEqual(saved.counts_per_deg, 17.2 * (1.0 + 0.01 * 40 / 80), delta=0.002)
+            self.assertEqual(saved.calibrated_counts_per_deg, 17.2)
+            self.assertEqual(saved.refined_sessions, 1)
+            self.assertIn("微调", logs[-1])
 
     def test_cast_strategy_option_forwards_direct_first_move_and_logs(self) -> None:
         cells = {(0, y): "path" for y in range(0, -5, -1)}
@@ -2571,6 +2668,60 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         self.assertEqual(rest[0], [-300])
         self.assertEqual(len(patrol._cam_px_per_deg_samples), samples + len(rest) - 1)
         self.assertTrue(all(abs(sample - 19.6) < 0.5 for sample in patrol._cam_px_per_deg_samples))
+
+    def test_issue_769_with_a_camera_yaw_calibration_the_first_corner_turns_like_a_measured_one(self) -> None:
+        step, turn = self._corner_rig()
+        cam: list[int] = []
+        profile = CameraYawProfile(counts_per_deg=19.6, calibrated_counts_per_deg=19.6)
+        patrol = ilf._ContinuousLinePatrol(
+            camera_move_fn=lambda _c, dx, _dy=0: cam.append(int(dx)), camera_yaw=profile
+        )
+        self.assertIs(patrol.camera_yaw, profile)
+        self.assertEqual(patrol.cam_px_per_deg, 19.6)
+        # Already the first corner: one usual step, then 90% of the rest at once, then a measured step.
+        first = turn(patrol, cam, -82.0, 19.6)
+        self.assertEqual(len(first), 3)
+        self.assertEqual(first[0], [-300])
+        self.assertEqual(step(patrol, -2.0), "moved")
+        # Its standing turns were read against the calibration, and agree with it.
+        learner = patrol.camera_yaw_learner
+        assert learner is not None
+        self.assertEqual(learner.count, 2)
+        self.assertAlmostEqual(learner.median_ratio or 0.0, 1.0, delta=0.01)
+        self.assertIsNone(patrol.take_camera_yaw_notice())
+        # The walking steer is scaled from the start too.
+        self.assertEqual(step(patrol, -12.0), "moved")
+        self.assertLessEqual(cam[-1], -70)
+        # Without one nothing changes: no calibration, nothing read against it.
+        plain = ilf._ContinuousLinePatrol(camera_move_fn=lambda _c, dx, _dy=0: None)
+        self.assertIsNone(plain.camera_yaw)
+        self.assertIsNone(plain.camera_yaw_learner)
+        self.assertIsNone(plain.cam_px_per_deg)
+        self.assertIsNone(plain.take_camera_yaw_notice())
+
+    def test_issue_769_turns_that_disagree_with_the_calibration_fall_back_to_the_measured_camera(self) -> None:
+        step, turn = self._corner_rig()
+        cam: list[int] = []
+        profile = CameraYawProfile(counts_per_deg=19.6, calibrated_counts_per_deg=19.6)
+        patrol = ilf._ContinuousLinePatrol(
+            camera_move_fn=lambda _c, dx, _dy=0: cam.append(int(dx)), camera_yaw=profile
+        )
+        # The in-game sensitivity was lowered since: the camera now takes 26 counts a degree.
+        notices: list[str] = []
+        for _ in range(6):
+            self.assertTrue(turn(patrol, cam, -82.0, 26.0))
+            self.assertEqual(step(patrol, -2.0), "moved")
+            notice = patrol.take_camera_yaw_notice()
+            if notice is not None:
+                notices.append(notice)
+        self.assertIsNone(patrol.camera_yaw)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("19.6", notices[0])
+        self.assertIn("重新运行「镜头旋转标定」", notices[0])
+        self.assertAlmostEqual(patrol.cam_px_per_deg or 0.0, 26.0, delta=0.6)
+        learner = patrol.camera_yaw_learner
+        assert learner is not None
+        self.assertIsNone(learner.merged())
 
     def test_issue_619_walks_on_to_a_sharp_corner_and_turns_there(self) -> None:
         # Walking along at ~80 px a frame; the corner comes into view between two frames.

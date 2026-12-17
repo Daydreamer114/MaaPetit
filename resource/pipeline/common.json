@@ -279,6 +279,18 @@
     "custom_action": "maapetit.clear_cast_aim_cache",
     "timeout": 60000
   },
+  "MaaPetit_CameraYawCalibration": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.camera_yaw_calibration",
+    "timeout": 180000
+  },
+  "MaaPetit_ClearCameraYawCalibration": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.clear_camera_yaw_calibration",
+    "timeout": 60000
+  },
   "MaaPetit_CoastalPatrolTest": {
     "recognition": "DirectHit",
     "action": "Custom",

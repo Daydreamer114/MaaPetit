@@ -152,6 +152,7 @@ The task stops when reaching the target catch count or custom stop limit, when t
 | **White-Line Patrol Model** | `4-Class Multi-Lighting v7 (Default, 480×288)` | Choose the local AI model for white-line and water segmentation: defaults to the 4-class multi-lighting v7 model (enhanced for winter snow, warm sunset, pale sandy soil, night corners, and false-positive rejection), or switch back to 4-class v6 (`480×288`) or lightweight 3-class classic v4 (`320×192` with classic white-line fusion) for lower CPU overhead or patrol comparison. |
 | **Route Dead-End Behavior** | `Turn 180° and patrol back and forth (Recommended)` | Controls what happens at the end of an open line (180° turnaround or stop cleanly). Closed loops naturally follow corners forever and ignore this setting. |
 | **Auto-Sprint on Patrol** | `On` | When enabled, automatically presses `Shift` to sprint on straight white-line stretches and slows down for corners, dead ends, or fish shadows; turn off to walk normally throughout the patrol. |
+| **Camera Turn Calibration (Experimental)** | `Off` | When on, the patrol turns at the camera speed measured by the Camera Turn Calibration task from the first corner on, and refines the calibration from its own standing turns at the end of each run. Run the calibration task once first; see [Camera Turn Calibration (Experimental)](#camera-turn-calibration-experimental). When off, nothing changes. |
 | **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | Enter the sunrise/sunset from Weather Clock → Daylight (server time UTC+8). Keep default if unchanged; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | **Auto-Eat Food at 0 Stamina** | `On (Recommended)` | Presses `Z` to eat quick-bar food at 0 stamina; stops safely when no food remains. |
 | **Log Caught Fish Names** | `On (Recommended)` | Recognizes caught species names and rarity and writes them to the dedicated Pond Fishing report. |
@@ -165,6 +166,19 @@ Pond Auto-Fishing relies primarily on local AI semantic segmentation for water a
 - The game's default daylight is **sunrise 07:00, sunset 16:00**. If you customized Weather Clock → Daylight, enter your sunrise and sunset pair (e.g., `06:00` / `18:00`).
 - Daylight changes in game take effect **after 06:00 the next day**; keep your old pair on the day you change it.
 - Invalid values (day or night shorter than 6 hours, or malformed times) log a warning and fall back to `07:00` / `16:00`.
+
+### Camera Turn Calibration (Experimental)
+
+To turn in place at a corner, the patrol needs to know how many mouse counts turn the camera by one degree. By default every run measures this afresh: the first few corners are turned in small steps, and only once it is measured does the patrol turn most of a corner in one move. With Camera Turn Calibration (Experimental) on, the patrol turns at a calibrated value from the first corner on.
+
+1. Under Experimental Tasks, add Camera Turn Calibration and run it once on its own. Before running, stand the character in the middle of a straight stretch of the pond white line, at least two tiles from a corner and clear of tree crowns. At the top-down view the camera turns in place about one and a half turns and then back to where it started, taking about 20 seconds; do not move the mouse meanwhile.
+2. The log reports the counts per degree, the confidence, and how far turns of ±90°, ±180° and ±360° at the calibrated value end from the white line's direction. The result is saved per game resolution under `config/camera_yaw/`.
+3. Turn on Camera Turn Calibration (Experimental) in the Pond Auto-Fishing options. The start log then shows the calibrated counts per degree the camera turns at.
+
+- At the end of each run, the patrol's standing turns made on the white line refine the calibration robustly: by at most 1% per run and never more than 3% from the calibrated value, with stray readings dropped. Nothing changes while a cast is being aimed.
+- If a run's turns clearly disagree with the calibration (for example after changing the in-game camera sensitivity), the log says so, that run uses the speed the patrol measures itself, and the calibration is not updated.
+- Run Camera Turn Calibration again after changing the game resolution, the in-game camera sensitivity or the system pointer speed; the new result replaces the old one. Clear Camera Turn Calibration deletes the calibration for every resolution.
+- Cast aiming does not use this calibration: aiming moves the reticle on screen and does not turn the camera. Independent Calibrated Aim (Preview) keeps using the results of the Cast Calibration tasks.
 
 ## Troubleshooting
 

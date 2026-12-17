@@ -1059,6 +1059,36 @@
         }
       ]
     },
+    "InlandLakeFishing_CameraYawCalibration": {
+      "type": "switch",
+      "label": "$option.InlandLakeFishing_CameraYawCalibration.label",
+      "description": "$option.InlandLakeFishing_CameraYawCalibration.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "camera_yaw_calibration": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "camera_yaw_calibration": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "InlandLakeFishing_SunHours": {
       "type": "input",
       "label": "$option.TreeChopping_SunHours.label",
@@ -1611,6 +1641,7 @@
         "InlandLakeFishing_LineModel",
         "InlandLakeFishing_RouteEndMode",
         "InlandLakeFishing_EnableSprint",
+        "InlandLakeFishing_CameraYawCalibration",
         "InlandLakeFishing_SunHours",
         "InlandLakeFishing_AutoEat",
         "InlandLakeFishing_RecordHarvest",
@@ -1720,6 +1751,38 @@
       ],
       "default_check": false,
       "entry": "MaaPetit_ClearCastAimCache",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
+      ]
+    },
+    {
+      "name": "camera_yaw_calibration",
+      "label": "$task.camera_yaw_calibration.label",
+      "description": "$task.camera_yaw_calibration.description",
+      "group": [
+        "experimental"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CameraYawCalibration",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
+      ]
+    },
+    {
+      "name": "clear_camera_yaw_calibration",
+      "label": "$task.clear_camera_yaw_calibration.label",
+      "description": "$task.clear_camera_yaw_calibration.description",
+      "group": [
+        "experimental"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_ClearCameraYawCalibration",
       "controller": [
         "petit_windows",
         "petit_linux_gamescope",
