@@ -2178,7 +2178,9 @@ class Exploration(Runtime):
                     continue
 
                 frame = self._capture_assist()
-                frame_ts = wall_time.monotonic()
+                # The rhythm session clock: the clock of the game audio blocks, at 0.1 ms or
+                # better (``time.monotonic`` moves in 15.6 ms steps on Windows).
+                frame_ts = wall_time.perf_counter()
                 if frame is None:
                     # A failed capture skips auto_jump's prompt evaluation for this tick (if
                     # it is due at all), so clear the missing-prompt streak here regardless of
@@ -2215,7 +2217,7 @@ class Exploration(Runtime):
                                 capture_frame=self._capture_assist,
                                 sleep_fn=self._assist_pause,
                                 is_stopped=lambda: self.stopped,
-                                now_fn=wall_time.monotonic,
+                                now_fn=wall_time.perf_counter,
                                 initial_phase=b_hit.phase,
                                 initial_frame=frame,
                                 initial_ts=frame_ts,

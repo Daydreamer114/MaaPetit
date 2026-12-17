@@ -122,6 +122,7 @@ Each 20 ms block of streaming detection does one band-pass, one correlation agai
 - A single failed bar interval (2–3 bars after a missed transition) is replaced: by `beat_period × 4` in audio mode, or by the median of recent bars in vision mode. `t_listen` is corrected before the chart is read, and the outlier never enters `bar_durations`.
 - For a round with no notes at PLAY start, `round_notes()` looks for the nearest whoosh; when the whoosh is missed, it extrapolates from the last anchor plus the bar.
 - Note offsets are `note.t - whoosh`, independent of the absolute capture clock: the whoosh and the notes are both derived from the blocks' `t` (the `time.perf_counter()` clock), whose differences within continuous audio are sample-accurate.
+- The session clock (frame times, phases and key scheduling) is `time.perf_counter()`, the same clock as the audio blocks' `t`. On Windows, Python 3.12's `time.monotonic()` only advances every 15.6 ms, which makes key press times jitter by as much.
 - Replay biases align the two paths: `DEFAULT_REPLAY_BIAS = -0.055 s` for vision and `AUDIO_REPLAY_BIAS = -0.0175 s` for audio, which is the vision bias plus the pose classifier's lag of about 37.5 ms.
 - Notes detected during PLAY are inserted by offset into the pending list, never before the cursor of notes already clicked.
 

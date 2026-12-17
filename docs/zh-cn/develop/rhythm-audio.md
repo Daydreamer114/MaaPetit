@@ -122,6 +122,7 @@ uv run --no-project --with numpy==1.26.4 --with scipy==1.13.1 python tests/fixtu
 - 单个异常的小节间隔（漏检导致 2–3 倍 bar）会被替换：音频模式用 `beat_period × 4`，视觉模式用最近几个小节的中位数。修正 `t_listen` 后再取谱面，异常值不进入 `bar_durations`。
 - PLAY 开始时还没有检出音符的回合，由 `round_notes()` 找最近的 whoosh；whoosh 漏检时按上一个锚点加 bar 外推。
 - 音符偏移为 `note.t - whoosh`，与采集的绝对时钟无关：whoosh 与音符都按音频块的 `t`（`time.perf_counter()` 时钟）换算，同一段连续音频内的时间差精确到采样。
+- 会话时钟（帧时间、相位与按键排程）使用 `time.perf_counter()`，与音频块的 `t` 是同一个时钟。Windows 上 Python 3.12 的 `time.monotonic()` 每 15.6 ms 才走一格，按键时间会随之抖动。
 - 两条链路的按键落点由 replay bias 对齐：视觉为 `DEFAULT_REPLAY_BIAS = -0.055 s`，音频为 `AUDIO_REPLAY_BIAS = -0.0175 s`，后者等于视觉 bias 加上姿态分类器约 37.5 ms 的滞后。
 - PLAY 期间新检出的音符按 offset 插入待点击列表，插入位置不会早于已经点击的游标。
 

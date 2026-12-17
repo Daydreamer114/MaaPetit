@@ -999,7 +999,7 @@ def run_rhythm_session(
     capture_frame: Callable[[], Frame | None],
     sleep_fn: Callable[[float], bool],
     is_stopped: Callable[[], bool],
-    now_fn: Callable[[], float] = wall_time.monotonic,
+    now_fn: Callable[[], float] = wall_time.perf_counter,
     initial_phase: str = "LISTEN",
     initial_frame: Frame | None = None,
     initial_ts: float | None = None,
@@ -1013,8 +1013,11 @@ def run_rhythm_session(
     With ``audio``, the session runs on audio alone: ``audio.banner_phase`` replaces the
     banner screenshots and the detected demo sounds replace the host-pose chart. If the
     audio session cannot start, ``vision`` and ``capture_frame`` run it instead.
+
+    Session times (``now_fn``, ``initial_ts``) are on ``time.perf_counter()``, the clock of
+    the game audio blocks; any other ``now_fn`` is a simulated clock and is never spun on.
     """
-    real_clock = now_fn is wall_time.monotonic
+    real_clock = now_fn is wall_time.perf_counter
     phase = initial_phase
     now = float(initial_ts) if initial_ts is not None else now_fn()
     t_listen: float = now if phase == "LISTEN" else 0.0

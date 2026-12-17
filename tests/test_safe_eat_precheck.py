@@ -920,6 +920,7 @@ class TestExplorationAutoEatGuard(unittest.TestCase):
         class _FakeClock:
             @staticmethod
             def monotonic() -> float: return clock[0]
+            perf_counter = monotonic  # the rhythm session clock
             @staticmethod
             def sleep(s: float) -> None: clock[0] += max(0.0, float(s))
 

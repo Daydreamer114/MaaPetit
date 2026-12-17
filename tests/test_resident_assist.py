@@ -1785,6 +1785,9 @@ class TestAutoDialogueHighFrequencyBurst(unittest.TestCase):
             def monotonic() -> float:
                 return clock[0]
 
+            # The rhythm session clock (frame times for the rhythm assist).
+            perf_counter = monotonic
+
             @staticmethod
             def sleep(sec: float) -> None:
                 clock[0] += max(0.0, float(sec))
@@ -2555,6 +2558,9 @@ class TestAutoDialogueHighFrequencyBurst(unittest.TestCase):
             @staticmethod
             def monotonic() -> float:
                 return clock[0]
+
+            # The rhythm session clock (frame times for the rhythm assist).
+            perf_counter = monotonic
 
             @staticmethod
             def sleep(sec: float) -> None:
