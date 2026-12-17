@@ -525,7 +525,54 @@ class PondWalkTrackerTests(unittest.TestCase):
         lines = tracker.summary_lines()
         self.assertTrue(lines[0].startswith("走路标定（实验性）本次"))
         self.assertTrue(any("见鱼刹车" in line for line in lines))
-        self.assertTrue(tracker.hud_text().startswith("WM c="))
+        self.assertTrue(any(line.startswith("视角：游戏分辨率 1280×720") for line in lines))
+        # The log file gets one record per run and per measured release stop.
+        run_lines = [line for line in walker.logs if line.startswith("走路起停 #")]
+        self.assertEqual(len(run_lines), tracker.counts.runs)
+        self.assertTrue(run_lines[0].startswith("走路起停 #1（沿线巡逻，步行）：起于 +"))
+        self.assertEqual(sum("已学习" in line for line in run_lines), tracker.counts.learnable)
+        self.assertTrue(any("实测" in line and "预测" in line and "误差" in line for line in run_lines))
+        self.assertTrue(any("（短按，未到匀速）" in line for line in run_lines))
+        self.assertTrue(any("步行→奔跑" in line for line in run_lines))
+        release_lines = [line for line in walker.logs if line.startswith("走路松键停点（见鱼刹车）") and "实测" in line]
+        self.assertEqual(len(release_lines), tracker.session_release_errors["brake_fish"].count)
+        self.assertIn("预测滑行 50px", release_lines[0])
+
+    def test_runs_left_out_of_learning_say_why(self) -> None:
+        walker = _SimWalker()
+        tracker = walker.tracker
+        walker.capture()
+        walker.press()
+        walker.clock.advance(0.4)
+        walker.capture()
+        tracker.note_blocked()  # The shore air-wall held the character up.
+        walker.release()
+        walker.clock.advance(0.1)
+        walker.capture()
+        walker.clock.advance(0.3)
+        walker.capture()
+        self.assertEqual(tracker.counts.runs, 1)
+        line = walker.logs[-1]
+        self.assertTrue(line.startswith("走路起停 #1（沿线巡逻，步行）：起于 +"))
+        self.assertIn("按住 0.43s", line)  # 0.4 s plus the capture in between.
+        self.assertTrue(line.endswith("；不计误差（被挡住）；不学习。"))
+
+    def test_release_stops_that_cannot_be_measured_say_why(self) -> None:
+        walker = _SimWalker()
+        tracker = walker.tracker
+        walker.capture()
+        walker.press()
+        walker.clock.advance(0.5)
+        walker.capture()
+        ref_t = tracker.last_frame_captured_at
+        tracker.note_release(tag="brake_corner", predicted_stop_px=40.0, frame_captured_at=ref_t)
+        tracker.note_release(tag="brake_corner", predicted_stop_px=42.0, frame_captured_at=ref_t)
+        self.assertEqual(walker.logs[-1], "走路松键停点（拐点刹车）：预测滑行 40px，量不出（未结算就被下一次取代）。")
+        walker.release()
+        walker.clock.advance(0.02)
+        walker.press()  # Walking on before the character stood still.
+        self.assertEqual(walker.logs[-1], "走路松键停点（拐点刹车）：预测滑行 42px，量不出（停稳前又按了键）。")
+        self.assertIsNone(tracker.release_outcome("brake_corner"))
 
     def test_motion_queries_while_walking(self) -> None:
         walker = _SimWalker()
@@ -694,6 +741,19 @@ def _line_world() -> _VirtualTileWorld:
     return world
 
 
+def _record_log_targets(world: _VirtualTileWorld) -> list[tuple[str, bool]]:
+    """`(message, file_only)` for every log line of `world` (whose own `log` drops `detail`)."""
+    entries: list[tuple[str, bool]] = []
+    log = world.log
+
+    def _log(msg: str, detail: bool = False, **kwargs: object) -> None:
+        entries.append((msg, bool(detail)))
+        log(msg, detail=detail, **kwargs)
+
+    world.log = _log  # type: ignore[method-assign]
+    return entries
+
+
 def _run_inland(world: _VirtualTileWorld, params: dict[str, object]) -> ilf.InlandLakeFishingResult:
     def _rot_cam(_ctrl, dx: int, dy: int = 0, **_kw):
         del dy
@@ -733,9 +793,10 @@ class PondWalkInlandRunTests(unittest.TestCase):
                 ):
                     _run_inland(_line_world(), params)
 
-    def test_switch_on_patrols_the_same_and_reports(self) -> None:
+    def test_switch_on_patrols_the_same_and_reports_to_the_log_file_only(self) -> None:
         with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MAAPETIT_DATA_DIR": data_dir}):
             off_world, on_world = _line_world(), _line_world()
+            off_entries, on_entries = _record_log_targets(off_world), _record_log_targets(on_world)
             off = _run_inland(off_world, {**self.PARAMS, "walk_model": False})
             on = _run_inland(on_world, {**self.PARAMS, "walk_model": True})
         self.assertEqual(
@@ -744,9 +805,16 @@ class PondWalkInlandRunTests(unittest.TestCase):
         self.assertEqual(off_world.key_holds, on_world.key_holds)
         self.assertEqual(off_world.forward_yaws, on_world.forward_yaws)
         self.assertEqual((off_world.wx, off_world.wy), (on_world.wx, on_world.wy))
-        self.assertFalse(any("走路标定" in line for line in off_world.logs))
-        self.assertTrue(any(line.startswith("走路标定（实验性）已开启") for line in on_world.logs))
-        self.assertTrue(any(line.startswith("走路标定（实验性）本次") for line in on_world.logs))
+        self.assertFalse(any("走路" in msg for msg, _ in off_entries))
+        # The run log shows exactly what it shows with the switch off; the walk model writes to the file only.
+        self.assertEqual([m for m, f in off_entries if not f], [m for m, f in on_entries if not f])
+        walk = [msg for msg, file_only in on_entries if "走路" in msg or msg.startswith("视角：")]
+        self.assertTrue(walk)
+        self.assertTrue(all(file_only for msg, file_only in on_entries if msg in walk))
+        self.assertTrue(walk[0].startswith("走路标定（实验性）已开启"))
+        self.assertTrue(any(msg.startswith("走路起停 #1（") for msg in walk))
+        self.assertTrue(any(msg.startswith("走路标定（实验性）本次") for msg in walk))
+        self.assertTrue(any(msg.startswith("视角：游戏分辨率 1280×720") for msg in walk))
 
     def test_a_tracker_that_fails_to_start_leaves_the_patrol_alone(self) -> None:
         with (
@@ -755,8 +823,9 @@ class PondWalkInlandRunTests(unittest.TestCase):
             patch.object(ilf.PondWalkTracker, "for_runtime", side_effect=OSError("disk")),
         ):
             world = _line_world()
+            entries = _record_log_targets(world)
             result = _run_inland(world, {**self.PARAMS, "walk_model": True})
-        self.assertTrue(any("未能启动" in line for line in world.logs))
+        self.assertIn(("走路标定（实验性）未能启动，本次照常巡逻：OSError: disk", True), entries)
         self.assertEqual(result.stop_reason, "max_steps_reached")
 
 
@@ -802,23 +871,31 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
         self.assertIsNotNone(pwc.pick_trial([longest], _plan(reach=330.0), tracker))
 
     def test_view_and_reset(self) -> None:
-        logs: list[str] = []
-        runtime = SimpleNamespace(log=lambda text, **_kw: logs.append(text))
+        logs: list[tuple[str, bool]] = []
+        runtime = SimpleNamespace(log=lambda text, detail=False, **_kw: logs.append((text, bool(detail))))
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MAAPETIT_DATA_DIR": tmp}):
             self.assertTrue(pwc._view_profiles(runtime))  # type: ignore[arg-type]
-            self.assertIn("还没有走路标定档案", logs[-1])
+            self.assertIn("还没有走路标定档案", logs[-1][0])
+            self.assertFalse(logs[-1][1])
             self.assertTrue(pwc._reset_profiles(runtime))  # type: ignore[arg-type]
-            self.assertIn("无需重置", logs[-1])
+            self.assertIn("无需重置", logs[-1][0])
             store = PondWalkProfileStore((1280, 720))
             store.save(PondWalkProfile(view=ViewSignature((1280, 720)), params=TRUE_PARAMS))
             (store.path.parent / "pond-1920x1080.json").write_text("{", encoding="utf-8")
             logs.clear()
             self.assertTrue(pwc._view_profiles(runtime))  # type: ignore[arg-type]
-            self.assertTrue(any(line.startswith("走路标定档案（1280×720）") for line in logs))
-            self.assertTrue(any("已损坏" in line for line in logs))
+            file_only = [text for text, detail in logs if detail]
+            shown = [text for text, detail in logs if not detail]
+            self.assertTrue(any(line.startswith("走路标定档案（1280×720）") for line in file_only))
+            self.assertTrue(any(line.startswith("视角：游戏分辨率 1280×720") for line in file_only))
+            self.assertTrue(any("已损坏" in line for line in file_only))
+            self.assertEqual(
+                shown, ["已把 1 份走路标定档案写入日志文件，另有 1 份无法读取；可在「设置 → 调试 → 导出日志」打包查看。"]
+            )
             logs.clear()
             self.assertTrue(pwc._reset_profiles(runtime))  # type: ignore[arg-type]
-            self.assertIn("删除 2 个档案", logs[-1])
+            self.assertIn("删除 2 个档案", logs[-1][0])
+            self.assertFalse(logs[-1][1])
             self.assertEqual(list_profile_paths(), [])
 
     def test_task_option_pipeline_and_i18n_wiring(self) -> None:

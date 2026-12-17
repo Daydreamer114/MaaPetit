@@ -1,11 +1,14 @@
-"""Log lines for the pond walk model (issue #768): error statistics and a saved profile."""
+"""Log lines for the pond walk model (issue #768): per-run records, error statistics and a saved profile.
+
+All of it goes to the log file only (`runtime.log(..., detail=True)`), for testers tuning the model.
+"""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from maapetit.agent.pond_walk.model import GAITS, describe_gait
-from maapetit.agent.pond_walk.profile import CATEGORY_LABELS, ErrorStat, PondWalkProfile
+from maapetit.agent.pond_walk.profile import CATEGORY_LABELS, ErrorStat, PondWalkProfile, ViewSignature
 
 # Release-to-stop feedback tags reported through `PondWalkTracker.note_release`.
 RELEASE_LABELS: dict[str, str] = {
@@ -13,6 +16,70 @@ RELEASE_LABELS: dict[str, str] = {
     "brake_corner": "拐点刹车",
 }
 GAIT_LABELS: dict[str, str] = {"walk": "步行", "sprint": "奔跑"}
+# Why a start-to-stop run was not scored or learned from (`_Run.flags` in the tracker).
+FLAG_LABELS: dict[str, str] = {
+    "timeline": "按键时间线不完整",
+    "gait": "中途切换步态",
+    "direction": "中途改变方向",
+    "pause": "任务暂停",
+    "external": "钓鱼等外部动作",
+    "blocked": "被挡住",
+}
+
+
+def run_line(
+    index: int,
+    *,
+    category: str,
+    gaits: Sequence[str],
+    presses: int,
+    hold_s: float,
+    short: bool,
+    start_s: float,
+    measured_px: float | None,
+    predicted_px: float | None,
+    relative: float | None,
+    not_scored: str | None,
+    learned: bool,
+) -> str:
+    """One start-to-stop run: what was pressed, how far it went against the model, and whether it was learned."""
+    label = CATEGORY_LABELS.get(category, category)
+    gait = "→".join(GAIT_LABELS.get(g, g) for g in gaits)
+    hold = f"按住 {hold_s:.2f}s" if presses <= 1 else f"按 {presses} 次共 {hold_s:.2f}s"
+    if short:
+        hold += "（短按，未到匀速）"
+    if measured_px is not None and predicted_px is not None:
+        outcome = f"实测 {measured_px:.0f}px，预测 {predicted_px:.0f}px，误差 {measured_px - predicted_px:+.0f}px"
+        if relative is not None:
+            outcome += f"（相对 {relative * 100:.0f}%）"
+    else:
+        outcome = f"不计误差（{not_scored or '未测出'}）"
+    return f"走路起停 #{index}（{label}，{gait}）：起于 +{start_s:.2f}s，{hold}；{outcome}；{'已学习' if learned else '不学习'}。"
+
+
+def release_line(tag: str, *, predicted_px: float, measured_px: float | None, reason: str | None = None) -> str:
+    """One release-to-stop measurement (#770's brakes): the predicted glide against the measured one."""
+    label = RELEASE_LABELS.get(tag, tag)
+    if measured_px is None:
+        return f"走路松键停点（{label}）：预测滑行 {predicted_px:.0f}px，量不出（{reason or '原因未知'}）。"
+    return (
+        f"走路松键停点（{label}）：预测滑行 {predicted_px:.0f}px，实测 {measured_px:.0f}px，"
+        f"误差 {measured_px - predicted_px:+.0f}px。"
+    )
+
+
+def flag_text(flags: Iterable[str]) -> str:
+    return "、".join(FLAG_LABELS[f] for f in sorted(flags) if f in FLAG_LABELS)
+
+
+def view_line(view: ViewSignature, *, lattice_scale: float | None, cam_px_per_deg: float | None) -> str:
+    width, height = view.content_size
+    parts = [f"游戏分辨率 {width}×{height}", "镜头俯视到底", f"地砖 {view.tile_px[0]:.0f}×{view.tile_px[1]:.0f}px"]
+    if lattice_scale is not None:
+        parts.append(f"实测格距比例 {lattice_scale:.3f}")
+    if cam_px_per_deg is not None:
+        parts.append(f"转镜头 {cam_px_per_deg:.1f}px/度")
+    return "视角：" + "，".join(parts) + "。"
 
 
 def error_lines(errors: Mapping[str, ErrorStat], release_errors: Mapping[str, ErrorStat]) -> list[str]:
@@ -59,15 +126,21 @@ def profile_report_lines(profile: PondWalkProfile, *, ready: float, path: Path |
         f"置信度：{confidence_text(profile.confidence, ready=ready)}。",
     ]
     lines.extend(error_lines(profile.errors, profile.release_errors))
-    view_parts = [f"游戏分辨率 {width}×{height}", "镜头俯视到底", f"地砖 {view.tile_px[0]:.0f}×{view.tile_px[1]:.0f}px"]
-    if view.lattice_scale is not None:
-        view_parts.append(f"实测格距比例 {view.lattice_scale:.3f}")
-    if profile.cam_px_per_deg is not None:
-        view_parts.append(f"转镜头 {profile.cam_px_per_deg:.1f}px/度")
-    lines.append("视角：" + "，".join(view_parts) + "。")
+    lines.append(view_line(view, lattice_scale=view.lattice_scale, cam_px_per_deg=profile.cam_px_per_deg))
     if path is not None:
         lines.append(f"档案位置：{path}")
     return lines
 
 
-__all__ = ["GAIT_LABELS", "RELEASE_LABELS", "confidence_text", "error_lines", "profile_report_lines"]
+__all__ = [
+    "FLAG_LABELS",
+    "GAIT_LABELS",
+    "RELEASE_LABELS",
+    "confidence_text",
+    "error_lines",
+    "flag_text",
+    "profile_report_lines",
+    "release_line",
+    "run_line",
+    "view_line",
+]

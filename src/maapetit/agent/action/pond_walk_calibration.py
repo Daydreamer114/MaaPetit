@@ -3,7 +3,12 @@
 `calibrate` walks the pond white line the way pond fishing patrols it, without fishing. On long straight
 stretches it stops for trials: `W` held for a set time from standing, first walking, then with sprint on, with
 frames taken through each start and stop. Everything it walks is learned from, and the result goes to the same
-profile pond fishing uses with its walk model option on. `view` prints the saved profiles; `reset` deletes them.
+profile pond fishing uses with its walk model option on. `view` writes the saved profiles to the log file;
+`reset` deletes them.
+
+The walk model is a tester's tool: its data (every run, the summary, the profiles) goes to the log file only
+(`runtime.log(..., detail=True)`), which the client exports. The run log keeps what the operator must act on:
+the start (hands off the keys), why the task stopped early, and where the data went.
 """
 from __future__ import annotations
 
@@ -61,6 +66,8 @@ GLIDE_MAX_FRAMES = 16
 EXTRA_SETTLE_S = 0.15
 # Give up on sprint trials after this many `Shift` taps did not show sprint on the HUD.
 MAX_SPRINT_TOGGLES = 4
+# Where the walk model's data is, for the run log.
+LOG_FILE_HINT = "可在「设置 → 调试 → 导出日志」打包查看。"
 
 
 @dataclass
@@ -113,17 +120,23 @@ def pick_trial(queue: list[_Trial], plan: LineContour2DPlan, tracker: PondWalkTr
 
 
 def _view_profiles(runtime: Runtime) -> bool:
+    """The profiles go to the log file only (a tester's tool); the run log just says how many and where."""
     paths = list_profile_paths()
     if not paths:
         runtime.log("还没有走路标定档案：开启鱼塘自动钓鱼的「走路标定（实验性）」或运行本任务的标定后会生成。")
         return True
+    shown = broken = 0
     for path in paths:
         profile, reason = read_profile(path)
         if profile is None:
-            runtime.log(f"{reason}：{path}")
+            broken += 1
+            runtime.log(f"{reason}：{path}", detail=True)
             continue
+        shown += 1
         for line in profile_report_lines(profile, ready=READY_CONFIDENCE, path=path):
-            runtime.log(line)
+            runtime.log(line, detail=True)
+    note = f"，另有 {broken} 份无法读取" if broken else ""
+    runtime.log(f"已把 {shown} 份走路标定档案写入日志文件{note}；{LOG_FILE_HINT}")
     return True
 
 
@@ -245,7 +258,7 @@ def run_pond_walk_calibration(
             return False
         tracker = PondWalkTracker.for_runtime(runtime, mode="calibration")
         patrol.attach_walk_tracker(tracker)
-        runtime.log(tracker.startup_line())
+        runtime.log(tracker.startup_line(), detail=True)
         queue = _trial_queue()
         walk_n = sum(1 for t in queue if t.gait == "walk")
         runtime.log(
@@ -270,7 +283,7 @@ def run_pond_walk_calibration(
             phase = queue[0].gait
             if phase == "sprint" and not sprint_announced:
                 sprint_announced = True
-                runtime.log("步行试走完成，开始奔跑试走。")
+                runtime.log("步行试走完成，开始奔跑试走。", detail=True)
             trial = pick_trial(queue, plan, tracker)
             if trial is not None:
                 result = run_trial(runtime, adapter, patrol, tracker, trial)
@@ -320,7 +333,8 @@ def run_pond_walk_calibration(
         adapter.release()
         if tracker is not None:
             for line in tracker.finish_report():
-                runtime.log(line, after_stop=True)
+                runtime.log(line, detail=True)
+            runtime.log(f"走路标定结束，结果与每次起停的数据已写入日志文件；{LOG_FILE_HINT}", after_stop=True)
 
 
 @agent_action("maapetit.pond_walk_calibration")

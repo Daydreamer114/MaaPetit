@@ -2528,16 +2528,19 @@ def _settle_walk_tracker(runtime: Runtime, walk_tracker: PondWalkTracker | None)
 
 
 def _start_walk_tracker(runtime: Runtime, patrol: _ContinuousLinePatrol) -> PondWalkTracker | None:
-    """Attach the experimental walk model (#768); the patrol acts exactly as without it."""
+    """Attach the experimental walk model (#768); the patrol acts exactly as without it.
+
+    The walk model is a tester's tool: all it says goes to the log file only (`detail=True`), never the run log.
+    """
     try:
         walk_tracker = PondWalkTracker.for_runtime(runtime)
     except TaskStopped:
         raise
     except Exception as exc:  # noqa: BLE001 - an experimental observer must never stop the patrol
-        runtime.log(f"走路标定（实验性）未能启动，本次照常巡逻：{type(exc).__name__}: {exc}")
+        runtime.log(f"走路标定（实验性）未能启动，本次照常巡逻：{type(exc).__name__}: {exc}", detail=True)
         return None
     patrol.attach_walk_tracker(walk_tracker)
-    runtime.log(walk_tracker.startup_line())
+    runtime.log(walk_tracker.startup_line(), detail=True)
     return walk_tracker
 
 
@@ -3439,7 +3442,6 @@ def run_inland_lake_fishing(
                     detail=(
                         f"bearing={plan.bearing_deg:+.1f}° preview={plan.preview_bearing_deg:+.1f}° "
                         f"reach={int(plan.reach_px)}px {'RUN' if patrol.currently_sprinting else 'WALK'}"
-                        + (f" {walk_tracker.hud_text()}" if walk_tracker is not None else "")
                     ),
                     cast_no=counters.casts,
                     catches=counters.catches,
@@ -3568,7 +3570,7 @@ def run_inland_lake_fishing(
         else:
             runtime.log(_summary("已完成"))
         for line in walk_report:
-            runtime.log(line, after_stop=True)
+            runtime.log(line, detail=True)
 
 
 @agent_action("maapetit.inland_lake_fishing")

@@ -11,6 +11,9 @@ joins a window of recent runs that the model is refit to every few runs, moving 
 
 Times are `time.perf_counter()` seconds (the clock is injectable for tests); distances returned to callers
 are 1280x720 screen px along the camera's forward axis (the screen's vertical) unless stated otherwise.
+
+Everything the tracker reports goes to the log file only (testers export it): one line per start-to-stop run
+and per release-to-stop measurement while running, and `summary_lines` at the end.
 """
 from __future__ import annotations
 
@@ -46,7 +49,14 @@ from maapetit.agent.pond_walk.profile import (
     PondWalkProfileStore,
     ViewSignature,
 )
-from maapetit.agent.pond_walk.report import confidence_text, error_lines
+from maapetit.agent.pond_walk.report import (
+    confidence_text,
+    error_lines,
+    flag_text,
+    release_line,
+    run_line,
+    view_line,
+)
 from maapetit.agent.pond_walk.vision import FramePrep, measure_ground_shift, prepare_frame
 from maapetit.agent.task_control import TaskStopped
 from maapetit.agent.tree_chopping_vision import GRID_STEP_X, GRID_STEP_Y
@@ -237,6 +247,8 @@ class PondWalkTracker:
     ) -> None:
         self.mode: TrackerMode = mode
         self.clock = clock
+        # Run start times in the log count from here.
+        self._t0 = clock()
         self.session_clock = session_clock
         self._log_fn = log
         self.failed = False
@@ -409,6 +421,9 @@ class PondWalkTracker:
     @_guarded(None)
     def note_release(self, *, tag: str, predicted_stop_px: float, frame_captured_at: float | None = None) -> None:
         """Pair the next `W` release with a predicted stop (px from `frame_captured_at`, or from the release)."""
+        old = self._releases.get(str(tag))
+        if old is not None and old.state in ("waiting", "armed"):
+            self._drop_release(str(tag), old, "未结算就被下一次取代")
         self._releases[str(tag)] = _ReleaseRec(float(predicted_stop_px), frame_captured_at)
         self._outcomes.pop(str(tag), None)
 
@@ -462,9 +477,9 @@ class PondWalkTracker:
         return "patrol"
 
     def _on_press(self, direction: tuple[float, float], now: float, category: str | None) -> None:
-        for rec in self._releases.values():
+        for tag, rec in self._releases.items():
             if rec.state == "armed":
-                rec.state = "dropped"
+                self._drop_release(tag, rec, "停稳前又按了键")
         run = self._run
         if run is not None and not self._moving(run, now):
             self._close_run(settled=False)
@@ -854,16 +869,32 @@ class PondWalkTracker:
             fit_after=fit_after,
         )
         clean = not (run.flags & _UNCLEAN_FLAGS)
-        if clean and walk_run.settled:
+        measured_px: float | None = None
+        predicted_px: float | None = None
+        rel: float | None = None
+        not_scored: str | None = None
+        if not clean:
+            not_scored = flag_text(run.flags & _UNCLEAN_FLAGS)
+        elif not walk_run.settled:
+            not_scored = "缺少起步前或停稳后的画面"
+        else:
             measured = walk_run.measured_total(self.params)
-            if measured is not None:
+            if measured is None:
+                not_scored = "地面位移未测出"
+            else:
                 predicted = walk_run.predicted_total(self.params)
-                err_px = (measured - predicted) * walk_run.px_per_tile(self.params.side_scale)
+                px_per_tile = walk_run.px_per_tile(self.params.side_scale)
+                err_px = (measured - predicted) * px_per_tile
                 rel = relative_error(measured, predicted)
+                measured_px, predicted_px = measured * px_per_tile, predicted * px_per_tile
                 for key in (run.category, *(f"gait:{g}" for g in sorted(walk_run.gaits))):
                     self.session_errors.setdefault(key, ErrorStat()).add(err_px, relative=rel)
                     self.profile.stat(key).add(err_px, relative=rel)
-        if clean and walk_run.fit_increments():
+        learned = clean and bool(walk_run.fit_increments())
+        self._log_run(
+            run, measured_px=measured_px, predicted_px=predicted_px, relative=rel, not_scored=not_scored, learned=learned
+        )
+        if learned:
             self.counts.learnable += 1
             self._buffer.append(walk_run)
             self._new_runs += 1
@@ -873,6 +904,43 @@ class PondWalkTracker:
             if self._new_runs >= every:
                 self._refit()
         self._update_confidence()
+
+    def _log_run(
+        self,
+        run: _Run,
+        *,
+        measured_px: float | None,
+        predicted_px: float | None,
+        relative: float | None,
+        not_scored: str | None,
+        learned: bool,
+    ) -> None:
+        """The log-file record of one closed run (the issue's per-run record: gait, keys, times, error)."""
+        gaits = [run.gait0]
+        for switch in run.switches:
+            if switch.gait != gaits[-1]:
+                gaits.append(switch.gait)
+        hold_s = sum(max(0.0, p.t_up - p.t_down) for p in run.presses if p.t_up is not None)
+        start_gait = self.params.walk if run.gait0 == "walk" else self.params.sprint
+        # A single press let go before the model reaches cruise speed (start lag + acceleration).
+        short = len(run.presses) == 1 and hold_s < start_gait.start_lag_s + start_gait.accel_s
+        start = run.presses[0].t_down if run.presses else run.origin
+        self._log(
+            run_line(
+                self.counts.runs,
+                category=run.category,
+                gaits=gaits,
+                presses=len(run.presses),
+                hold_s=hold_s,
+                short=short,
+                start_s=start - self._t0,
+                measured_px=measured_px,
+                predicted_px=predicted_px,
+                relative=relative,
+                not_scored=not_scored,
+                learned=learned,
+            )
+        )
 
     def _refit(self) -> None:
         self._new_runs = 0
@@ -935,11 +1003,11 @@ class PondWalkTracker:
 
     # -- releases -------------------------------------------------------------------------------------
     def _arm_releases(self, now: float) -> None:
-        waiting = [rec for rec in self._releases.values() if rec.state == "waiting"]
+        waiting = [(tag, rec) for tag, rec in self._releases.items() if rec.state == "waiting"]
         if not waiting:
             return
         if self._pending is not None and any(
-            rec.ref_t is not None and rec.ref_t >= self._pending[1] - RELEASE_FRAME_MATCH_S for rec in waiting
+            rec.ref_t is not None and rec.ref_t >= self._pending[1] - RELEASE_FRAME_MATCH_S for _, rec in waiting
         ):
             self._flush_pending()
         run = self._run
@@ -948,10 +1016,10 @@ class PondWalkTracker:
             motion_end = run.trace(self.params).motion_end
             if motion_end is not None:
                 end = run.origin + motion_end
-        for rec in waiting:
+        for tag, rec in waiting:
             base = self._frame_at(rec.ref_t if rec.ref_t is not None else now)
             if base is None:
-                rec.state = "dropped"
+                self._drop_release(tag, rec, "找不到松键时的画面")
                 continue
             ref_t = rec.ref_t if rec.ref_t is not None else now
             extra = 0.0
@@ -976,7 +1044,7 @@ class PondWalkTracker:
             if release.state != "armed" or rec.t < release.motion_end + SETTLE_MARGIN_S:
                 continue
             if rec.unmeasured != release.ref_unmeasured:
-                release.state = "dropped"
+                self._drop_release(tag, release, "途中有画面未测出位移")
                 continue
             measured_px = (rec.odo - release.ref_odo) * self.px_per_tile
             self._outcomes[tag] = (release.predicted_px, measured_px)
@@ -984,24 +1052,16 @@ class PondWalkTracker:
             err = measured_px - release.predicted_px
             self.session_release_errors.setdefault(tag, ErrorStat()).add(err)
             self.profile.release_stat(tag).add(err)
+            self._log(release_line(tag, predicted_px=release.predicted_px, measured_px=measured_px))
+
+    def _drop_release(self, tag: str, release: _ReleaseRec, reason: str) -> None:
+        """A noted release that can no longer be measured; `release_outcome` stays None for it."""
+        release.state = "dropped"
+        self._log(release_line(tag, predicted_px=release.predicted_px, measured_px=None, reason=reason))
 
     # -- reporting ------------------------------------------------------------------------------------
     def estimate(self) -> PositionEstimate:
         return self.position.estimate()
-
-    @_guarded("")
-    def hud_text(self) -> str:
-        est = self.position.estimate()
-        state = self.motion_state()
-        speed = self.speed_px_s()
-        conf_w = self.gait_confidence("walk")
-        conf_s = self.gait_confidence("sprint")
-        flag = "" if self.model_ready else " (fallback)"
-        pos = f"({est.x:+.1f},{est.y:+.1f})" if est.trusted else f"~({est.x:+.1f},{est.y:+.1f})"
-        return (
-            f"WM c={conf_w:.2f}/{conf_s:.2f}{flag} {state} {speed:.0f}px/s "
-            f"pos={pos} {'NESW'[est.heading_q]} sig={est.sigma_along:.2f} s={est.route_s:.1f}"
-        )
 
     def startup_line(self) -> str:
         """One line for the log when the patrol starts with the walk model on."""
@@ -1056,6 +1116,7 @@ class PondWalkTracker:
         if self.position.lattice_scale is not None:
             pos_parts.append(f"格距比例 {self.position.lattice_scale:.3f}")
         lines.append("位置估计：" + "，".join(pos_parts) + "。")
+        lines.append(view_line(self.view, lattice_scale=self.position.lattice_scale, cam_px_per_deg=self._ppd))
         if save_ok is True and saved_path is not None:
             lines.append(f"走路标定档案已保存：{saved_path}")
         elif save_ok is False:
