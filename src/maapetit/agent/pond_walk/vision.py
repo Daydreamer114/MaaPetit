@@ -127,10 +127,10 @@ ShiftFailure = Literal["texture", "match", "unresolved", "neighbour"]
 class ShiftDiagnostics:
     """What `measure_ground_shift` saw on one frame pair, for the log; filled in when passed.
 
-    `patches`: textured ground patches of the earlier frame to measure with. Of those, near the center searched
-    last: `matched`; and the ones left out, for a best score under `_MIN_SCORE` (`low_score`), for a second peak
-    about as high in the search window (`double_peak`: the ground repeats within it), or for landing off usable
-    ground (`off_ground`). `median_score`: the matched ones' median score. `alias_scores`: the median score at the
+    `patches`: textured ground patches of the earlier frame to measure with. Of those, in the search the shift came
+    from (or the last one tried): `matched`; and the ones left out, for a best score under `_MIN_SCORE`
+    (`low_score`), for a second peak about as high in the search window (`double_peak`: the ground repeats within
+    it), or for landing off usable ground (`off_ground`). `median_score`: the matched ones' median score. `alias_scores`: the median score at the
     shift found and at the best whole-tile neighbour; `alias_ties`: neighbours that matched about as well (the
     ground repeats tile by tile). `frame_diff`: the mean gray-level difference of the two frames' usable ground
     (about 0: the same picture twice). `reason`: why there is no shift, `None` when there is one.
@@ -156,6 +156,15 @@ class _MatchTally:
     double_peak: int = 0
     off_ground: int = 0
     scores: list[float] = field(default_factory=list)
+
+
+def _note_tally(diag: ShiftDiagnostics | None, tally: _MatchTally | None) -> None:
+    """Put how the patches of a search fared into `diag`."""
+    if diag is None or tally is None:
+        return
+    diag.matched = len(tally.scores)
+    diag.low_score, diag.double_peak, diag.off_ground = tally.low_score, tally.double_peak, tally.off_ground
+    diag.median_score = float(statistics.median(tally.scores)) if tally.scores else None
 
 
 def _alias_trusted(prediction_sigma_px: float, tile_px: tuple[float, float]) -> bool:
@@ -602,10 +611,7 @@ def measure_ground_shift(
         shift = _fit_shift(
             _match_patches(src, cur, patches, center, rad, tally), tile_px=(sx, sy), min_patches=min_patches
         )
-        if diag is not None and tally is not None:
-            diag.matched = len(tally.scores)
-            diag.low_score, diag.double_peak, diag.off_ground = tally.low_score, tally.double_peak, tally.off_ground
-            diag.median_score = float(statistics.median(tally.scores)) if tally.scores else None
+        _note_tally(diag, tally)
         if shift is not None:
             break
     if shift is None:
@@ -620,11 +626,14 @@ def measure_ground_shift(
         return None
     if other is not None:
         center = other
+        tally = _MatchTally() if diag is not None else None
         moved = _fit_shift(
-            _match_patches(src, cur, patches, center, (_REFINE_RADIUS_PX, _REFINE_RADIUS_PX)),
+            _match_patches(src, cur, patches, center, (_REFINE_RADIUS_PX, _REFINE_RADIUS_PX), tally),
             tile_px=(sx, sy),
             min_patches=min_patches,
         )
+        # The patches seen are those of the match the shift comes from.
+        _note_tally(diag, tally)
         if moved is None:
             if diag is not None:
                 diag.reason = "neighbour"
