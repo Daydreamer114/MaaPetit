@@ -1089,6 +1089,167 @@
         }
       ]
     },
+    "InlandLakeFishing_PatrolExperiments": {
+      "type": "switch",
+      "label": "$option.InlandLakeFishing_PatrolExperiments.label",
+      "description": "$option.InlandLakeFishing_PatrolExperiments.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": [
+            "InlandLakeFishing_EarlyBrake",
+            "InlandLakeFishing_CornerPreturn",
+            "InlandLakeFishing_SprintHold"
+          ],
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_experiments": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "patrol_experiments": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "InlandLakeFishing_EarlyBrake": {
+      "type": "switch",
+      "label": "$option.InlandLakeFishing_EarlyBrake.label",
+      "description": "$option.InlandLakeFishing_EarlyBrake.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "early_brake": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "early_brake": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "InlandLakeFishing_CornerPreturn": {
+      "type": "switch",
+      "label": "$option.InlandLakeFishing_CornerPreturn.label",
+      "description": "$option.InlandLakeFishing_CornerPreturn.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "option": [
+            "InlandLakeFishing_CornerPreturnAngles"
+          ],
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "corner_preturn": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "corner_preturn": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "InlandLakeFishing_CornerPreturnAngles": {
+      "type": "input",
+      "label": "$option.InlandLakeFishing_CornerPreturnAngles.label",
+      "description": "$option.InlandLakeFishing_CornerPreturnAngles.description",
+      "inputs": [
+        {
+          "name": "preturn_deg_90",
+          "label": "$option.InlandLakeFishing_CornerPreturnAngles.input.preturn_deg_90.label",
+          "default": "45",
+          "placeholder": "45",
+          "pipeline_type": "int",
+          "verify": "^(2[3-9]|[3-5][0-9]|6[0-7])$",
+          "pattern_msg": "$option.InlandLakeFishing_CornerPreturnAngles.input.preturn_deg_90.pattern_msg"
+        },
+        {
+          "name": "preturn_deg_45",
+          "label": "$option.InlandLakeFishing_CornerPreturnAngles.input.preturn_deg_45.label",
+          "default": "25",
+          "placeholder": "25",
+          "pipeline_type": "int",
+          "verify": "^(1[2-9]|2[0-9]|3[0-3])$",
+          "pattern_msg": "$option.InlandLakeFishing_CornerPreturnAngles.input.preturn_deg_45.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_InlandLakeFishing": {
+          "custom_action_param": {
+            "corner_preturn_deg_90": "{preturn_deg_90}",
+            "corner_preturn_deg_45": "{preturn_deg_45}"
+          }
+        }
+      }
+    },
+    "InlandLakeFishing_SprintHold": {
+      "type": "switch",
+      "label": "$option.InlandLakeFishing_SprintHold.label",
+      "description": "$option.InlandLakeFishing_SprintHold.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "sprint_hold": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "sprint_hold": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "InlandLakeFishing_SunHours": {
       "type": "input",
       "label": "$option.TreeChopping_SunHours.label",
@@ -1642,6 +1803,7 @@
         "InlandLakeFishing_RouteEndMode",
         "InlandLakeFishing_EnableSprint",
         "InlandLakeFishing_CameraYawCalibration",
+        "InlandLakeFishing_PatrolExperiments",
         "InlandLakeFishing_SunHours",
         "InlandLakeFishing_AutoEat",
         "InlandLakeFishing_RecordHarvest",

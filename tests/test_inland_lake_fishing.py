@@ -1259,6 +1259,29 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             self.assertEqual(saved.refined_sessions, 1)
             self.assertIn("微调", logs[-1])
 
+    def test_issue_770_patrol_experiments_without_calibrations_patrol_as_before(self) -> None:
+        base_params: dict[str, object] = {"route_end_mode": "stop", "max_grid_steps": 80, "no_catch_stop_minutes": 0}
+
+        def _run(params: dict[str, object]) -> tuple[str, list[tuple[float, float, int]], tuple[float, float], list[str]]:
+            world = self._l_route_world()
+            moves: list[tuple[float, float, int]] = []
+            result = self._run_world(
+                world,
+                params=params,
+                fish_detector_fn=lambda _frame: [],
+                aim_side_effect=None,
+                on_camera=lambda dx: moves.append((round(world.wx, 6), round(world.wy, 6), dx)),
+            )
+            return (result.stop_reason, moves, (round(world.wx, 6), round(world.wy, 6)), world.logs)
+
+        reason, moves, end, _ = _run(base_params)
+        exp_reason, exp_moves, exp_end, logs = _run(
+            {**base_params, "patrol_experiments": True, "early_brake": True, "corner_preturn": True, "sprint_hold": True}
+        )
+        # No walk model or camera yaw profile to rely on: the same route, turn for turn.
+        self.assertEqual((exp_reason, exp_moves, exp_end), (reason, moves, end))
+        self.assertTrue(any("鱼塘寻路实验已开启" in line and "未开启走路标定" in line for line in logs))
+
     def test_cast_strategy_option_forwards_direct_first_move_and_logs(self) -> None:
         cells = {(0, y): "path" for y in range(0, -5, -1)}
         for raw_strategy, expected_direct, expected_label in (

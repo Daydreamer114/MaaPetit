@@ -153,6 +153,7 @@ The task stops when reaching the target catch count or custom stop limit, when t
 | **Route Dead-End Behavior** | `Turn 180° and patrol back and forth (Recommended)` | Controls what happens at the end of an open line (180° turnaround or stop cleanly). Closed loops naturally follow corners forever and ignore this setting. |
 | **Auto-Sprint on Patrol** | `On` | When enabled, automatically presses `Shift` to sprint on straight white-line stretches and slows down for corners, dead ends, or fish shadows; turn off to walk normally throughout the patrol. |
 | **Camera Turn Calibration (Experimental)** | `Off` | When on, the patrol turns at the camera speed measured by the Camera Turn Calibration task from the first corner on, and refines the calibration from its own standing turns at the end of each run. Run the calibration task once first; see [Camera Turn Calibration (Experimental)](#camera-turn-calibration-experimental). When off, nothing changes. |
+| **Patrol Pathing Experiments** | `Off` | Experimental: early braking, corner pre-turns and sprint hold can each be switched on; they rely on the walk calibration and [Camera Turn Calibration (Experimental)](#camera-turn-calibration-experimental), see [Patrol Pathing Experiments](#patrol-pathing-experiments). With all three off it is the same as switching this off. |
 | **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | Enter the sunrise/sunset from Weather Clock → Daylight (server time UTC+8). Keep default if unchanged; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | **Auto-Eat Food at 0 Stamina** | `On (Recommended)` | Presses `Z` to eat quick-bar food at 0 stamina; stops safely when no food remains. |
 | **Log Caught Fish Names** | `On (Recommended)` | Recognizes caught species names and rarity and writes them to the dedicated Pond Fishing report. |
@@ -179,6 +180,20 @@ To turn in place at a corner, the patrol needs to know how many mouse counts tur
 - If a run's turns clearly disagree with the calibration (for example after changing the in-game camera sensitivity), the log says so, that run uses the speed the patrol measures itself, and the calibration is not updated.
 - Run Camera Turn Calibration again after changing the game resolution, the in-game camera sensitivity or the system pointer speed; the new result replaces the old one. Clear Camera Turn Calibration deletes the calibration for every resolution.
 - Cast aiming does not use this calibration: aiming moves the reticle on screen and does not turn the camera. Independent Calibrated Aim (Preview) keeps using the results of the Cast Calibration tasks.
+
+### Patrol Pathing Experiments
+
+Patrol Pathing Experiments is off by default; once on, the three strategies below can each be switched on. They predict where the character is about to be from the speed, slide after letting go and frame delay measured by the walk calibration; corner pre-turns also convert turn angles with [Camera Turn Calibration (Experimental)](#camera-turn-calibration-experimental). While a calibration is off, unfinished or not confident enough, the strategies that need it stay inactive and the patrol keeps its usual behavior.
+
+| Sub-option | What it does | Falls back |
+| --- | --- | --- |
+| **Early Braking** | Releases `W` early as a fish shadow is about to come into cast range or a square corner draws near, so the slide ends inside the range or at the corner, with at most one small extra step afterwards. | On a delayed frame (for example one taken again after a popup) or without a usable walk model, stops when a fish is in range and stops before a corner to tap on, as before. |
+| **Corner Pre-Turn** | Turns part of the way toward the inside before the corner (by default 45° for a square corner and 25° for a 45° bend, set in Pre-Turn Angles), cuts across, then turns again to line up with the next stretch of line, holding `W` throughout. | Turns in place at the corner as before when the bend angle is unclear, the character is off the line, or it just came back from fishing or a popup; a kind of bend that failed 2 of its last 4 pre-turns goes back to turning in place for the rest of the run. |
+| **Sprint Hold** | No longer drops out of sprint as soon as a fish shadow shows up: switches to walking only when a fish is about to come into cast range too soon to stop from a sprint; fish too far from the path or across land do not affect sprinting. | Without a usable walk model, switches to walking for any fish shadow as before. |
+
+Each early brake compares the predicted and actual stopping point to keep correcting the input latency; corner pre-turns learn the turn timing and the second-turn correction separately for square, 45-degree and other bends, walking and sprinting; sprint hold counts early exits with no fish to cast at and late exits that overshoot, and adjusts its margin. Outlier samples are not used directly; only several in a row count as a changed setup and restart the learning. What is learned is kept per game view size under `config/pond_anticipation/`, and the log sums up each run at the end.
+
+At sprint speed the corner comes into view too late for a full pre-turn more often than not; the patrol then drops to walking for the bend (without stopping).
 
 ## Troubleshooting
 

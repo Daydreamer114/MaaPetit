@@ -16,7 +16,7 @@ Combines two high-cohesion subsystems without requiring inland water segmentatio
 from __future__ import annotations
 
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
@@ -168,6 +168,21 @@ from maapetit.agent.network_recovery import (
     NetworkReconnectGuard,
     NetworkRecovered,
     NetworkStopped,
+)
+from maapetit.agent.pond_anticipation import (
+    BRAKE_SETTLE_S,
+    BRAKE_TAP_MAX_PX,
+    BRAKE_TAP_MIN_PX,
+    PRETURN_MAX_DIST_TO_LINE_PX,
+    PRETURN_MAX_WALKED_BEARING_DEG,
+    PRETURN_SETTLE_S,
+    AnticipationOptions,
+    AnticipationStore,
+    Gait,
+    Pace,
+    PatrolAnticipation,
+    WalkModel,
+    brake_due,
 )
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import active_clock, task_time
@@ -781,6 +796,15 @@ class _ContinuousLinePatrol:
         self._turn_hint_ticks: int = 0
         self._last_seen_straight: bool = False
         self._dead_end_creep_ticks: int = 0
+        # Experimental look-ahead (early braking, corner pre-turns, sprint hold); `None` while switched off.
+        self.anticipation: PatrolAnticipation | None = None
+        # The walk model (走路标定) the look-ahead reads; `None` while that is switched off.
+        self.walk_tracker: WalkModel | None = None
+        # Whether the step before walked on toward a bend to take it with a pre-turn, without moving the camera.
+        self._preturn_approach: bool = False
+        # Frame last read for sprinting by `_read_sprint`, and what it showed.
+        self._sprint_read_frame: Frame | None = None
+        self._sprint_read: bool = False
 
     @property
     def grid_steps(self) -> int:
@@ -922,6 +946,7 @@ class _ContinuousLinePatrol:
         *,
         now: float,
         align_camera: bool,
+        tick_s: float = PATROL_TICK_S,
     ) -> tuple[Literal["moved"], float] | None:
         """Walk straight on toward a sharp corner ahead; `None` to steer and turn as usual (see `at_corner`)."""
         last_tap, self._corner_last_tap = self._corner_last_tap, None
@@ -969,8 +994,12 @@ class _ContinuousLinePatrol:
         self.last_bearing_deg = plan.bearing_deg
         self._reset_pivot_lock()
         self.straight_ticks = 0
+        gait: Gait = "sprint" if self.currently_sprinting else "walk"
         self.sync_sprint(runtime, adapter, frame, now, want=False)
         if self.walking:
+            braked = self._brake_toward_corner(runtime, adapter, ahead, gait=gait, tick_s=tick_s)
+            if braked is not None:
+                return braked
             # Still walking since the frame was taken: stop and look again standing still.
             self.stop_walk(adapter)
             runtime.sleep(CORNER_SETTLE_S)
@@ -983,6 +1012,179 @@ class _ContinuousLinePatrol:
         self._corner_last_tap = (ahead, held_s, float(now), self._after_pause)
         runtime.sleep(CORNER_SETTLE_S)  # Let the glide end before the next frame measures it.
         return ("moved", held_s * self._corner_tap_px_per_s)
+
+    def _brake_toward_corner(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        ahead: float,
+        *,
+        gait: Gait,
+        tick_s: float,
+    ) -> tuple[Literal["moved"], float] | None:
+        """Early braking (experimental): walk on toward the corner and let go of `W` so the slide ends at it.
+
+        `None` while early braking is off or the walk model cannot say where letting go stops: stop at once and
+        tap on as usual.
+        """
+        look = self.anticipation
+        if look is None or not look.options.early_brake:
+            return None
+        prediction = look.predict_stop(gait)
+        if prediction is None:
+            return None
+        if not brake_due(ahead, prediction.stop_px, prediction.tick_px):
+            # Holding on to the next frame still stops nearer the corner: no camera move, it is straight ahead.
+            adapter.wait(float(tick_s), restore=False)
+            self.walk_seconds += float(tick_s)
+            return ("moved", prediction.tick_px)
+        look.commit_brake("brake_corner", prediction)
+        self.stop_walk(adapter)
+        runtime.sleep(BRAKE_SETTLE_S)
+        return ("moved", prediction.stop_px)
+
+    def _brake_for_fish(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        target_px: float,
+        *,
+        gait: Gait,
+    ) -> tuple[Literal["moved"], float] | None:
+        """Early braking (experimental): let go of `W` so the slide ends with the fish `target_px` ahead in range.
+
+        Standing a little short of it, take one measured tap there. `None` to walk on as usual: not due yet, or
+        the walk model cannot say where letting go stops.
+        """
+        look = self.anticipation
+        if look is None or not look.options.early_brake:
+            return None
+        if self.walking:
+            prediction = look.predict_stop(gait)
+            if prediction is None or not brake_due(target_px, prediction.stop_px, prediction.tick_px):
+                return None
+            look.commit_brake("brake_fish", prediction)
+            self.stop_walk(adapter)
+            self.straight_ticks = 0
+            runtime.sleep(BRAKE_SETTLE_S)
+            return ("moved", prediction.stop_px)
+        if not BRAKE_TAP_MIN_PX <= float(target_px) <= BRAKE_TAP_MAX_PX:
+            return None
+        held_s = look.tap_hold_s("walk", float(target_px))
+        if held_s is None:
+            return None
+        self.start_walk(adapter)
+        adapter.wait(held_s, restore=False)
+        self.stop_walk(adapter)
+        self.walk_seconds += held_s
+        self.straight_ticks = 0
+        runtime.sleep(BRAKE_SETTLE_S)
+        return ("moved", float(target_px))
+
+    def _read_sprint(self, runtime: Runtime, frame: Frame) -> bool:
+        """Whether the character sprints in `frame`; unlike `sync_sprint`, neither toggles nor records it."""
+        if frame is self.last_sprint_frame:
+            return self.currently_sprinting
+        if frame is not self._sprint_read_frame:
+            self._sprint_read = _safe_is_sprinting(
+                frame, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0)
+            )
+            self._sprint_read_frame = frame
+        return self._sprint_read
+
+    def _walk_on_to_bend(self, adapter: ForegroundInput, tick_s: float, tick_px: float) -> tuple[Literal["moved"], float]:
+        """Keep walking straight on toward a bend for one more frame, without moving the camera."""
+        adapter.wait(float(tick_s), restore=False)
+        self.walk_seconds += float(tick_s)
+        self.straight_ticks = 0
+        self._preturn_approach = True
+        return ("moved", float(tick_px))
+
+    def _preturn_corner(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        frame: Frame,
+        plan: LineContour2DPlan,
+        *,
+        continuing: bool,
+        align_camera: bool,
+        tick_s: float,
+    ) -> tuple[Literal["moved"], float] | None:
+        """Corner pre-turn (experimental): take a bend ahead on the move, in two turns.
+
+        Turns part of the bend before reaching it and the rest where the cut meets the next leg, keeping `W` held
+        (`PatrolAnticipation.plan_preturn`). `None` to take the bend the usual way: no pre-turn switched on, no walk
+        model or camera yaw profile to rely on, not walking along the line, or no bend a pre-turn can take.
+        """
+        look = self.anticipation
+        if (
+            look is None
+            or not look.preturn_ready()
+            or look.preturn_pending
+            or not align_camera
+            or self.pivoting
+            or not self.walking
+            or self._after_pause
+            or float(plan.dist_to_line_px) > PRETURN_MAX_DIST_TO_LINE_PX
+            or not (continuing or abs(self.last_bearing_deg) <= PRETURN_MAX_WALKED_BEARING_DEG)
+        ):
+            return None
+        yaw = look.yaw()
+        if yaw is None:
+            return None
+        bend = look.read_bend(plan, continuing=continuing)
+        if bend is None:
+            return None
+        # This step stands in for the usual one, whose `sync_sprint` would record the frame's sprint state.
+        self.currently_sprinting = self._read_sprint(runtime, frame)
+        gait: Gait = "sprint" if self.currently_sprinting else "walk"
+        prediction = look.predict_stop(gait)
+        if prediction is None:
+            look.reset_bend()
+            return None
+        if not bend.confirmed:
+            # One reading of a bend that is not square: walk on for a second one while that leaves the bend ahead.
+            if look.room_after_tick(bend, prediction) < 0.0:
+                look.reset_bend()
+                return None
+            return self._walk_on_to_bend(adapter, tick_s, prediction.tick_px)
+        planned = look.plan_preturn(bend, prediction)
+        if planned is None:
+            look.reset_bend()
+            return None
+        turns, lead_s, fix = planned
+        if turns.wait_s > look.tick_period_s:
+            # The first turn comes after the next frame: plan it again from there, nearer the bend.
+            return self._walk_on_to_bend(adapter, tick_s, prediction.tick_px)
+        first_dx = bend.side * abs(int(yaw.counts_for_deg(turns.first_deg)))
+        second_dx = bend.side * abs(int(yaw.counts_for_deg(turns.second_deg)))
+        runtime.log(
+            f"弯道预转向：前方约 {bend.turn_deg:.0f}° 弯，先转 {turns.first_deg:.0f}° 再转 {turns.second_deg:.0f}°"
+            f"（{'疾跑' if gait == 'sprint' else '步行'}{'，已近拐点' if turns.late else ''}）。",
+            detail=True,
+        )
+        if turns.wait_s > 0.0:
+            adapter.wait(turns.wait_s, restore=False)
+        self._turn_in_pieces(runtime, first_dx)
+        if turns.cut_s > 0.0:
+            adapter.wait(turns.cut_s, restore=False)
+        self._turn_in_pieces(runtime, second_dx)
+        adapter.wait(PRETURN_SETTLE_S, restore=False)
+        look.start_preturn(bend, turns, prediction, lead_s, fix)
+        self.walk_seconds += turns.wait_s + turns.cut_s + PRETURN_SETTLE_S
+        # Facing the next leg now: what was read on the way to this bend is behind the character.
+        self._preturn_approach = False
+        self.last_bearing_deg = 0.0
+        self.straight_ticks = 0
+        self._reset_pivot_lock()
+        self._corner_slopes = []
+        self._corner_steps = 0
+        self._corner_stalls = 0
+        self._corner_skip = False
+        self._corner_last_tap = None
+        self.at_corner = False
+        return ("moved", prediction.speed_px_s * (turns.wait_s + turns.cut_s))
 
     def _note_plan(self, plan: LineContour2DPlan) -> None:
         """Remember the latest bend direction and whether the line ran on ahead (for losses and ends)."""
@@ -1165,11 +1367,26 @@ class _ContinuousLinePatrol:
         has_fish_candidate: bool,
         enable_sprint: bool,
         tick_s: float = PATROL_TICK_S,
+        brake_target_px: float | None = None,
     ) -> tuple[Literal["moved", "pivoted", "turned_around", "route_end", "corner_needs_camera", "line_lost"], float]:
-        """Execute one continuous Pure Pursuit step; returns `(status, approx_forward_px)`."""
+        """Execute one continuous Pure Pursuit step; returns `(status, approx_forward_px)`.
+
+        `brake_target_px`: px of walking straight on until a fish comes into cast range (early braking).
+        """
+        held = self.walking
         last_pivot, self._last_pivot = self._last_pivot, None
         self._after_pause = self._last_step_at is not None and float(now) - self._last_step_at > CORNER_PAUSE_S
         self._last_step_at = float(now)
+        look = self.anticipation
+        preturn_continuing = self._preturn_approach and not self._after_pause
+        self._preturn_approach = False
+        if look is not None:
+            look.note_step(now, held=held and not self._after_pause)
+            if look.preturn_pending:
+                if self._after_pause:
+                    look.abandon_preturn()
+                else:
+                    look.observe_after_preturn(plan)
         if self._after_pause:
             # Fishing or a popup since the last step may have moved the camera or the character: the bearing now is
             # not that step's doing. A turn under way still ends standing, but starts again with the usual step.
@@ -1291,7 +1508,23 @@ class _ContinuousLinePatrol:
             self.turnaround_streak = 0
         self._note_plan(plan)
         self._calibrate_camera(last_pivot, plan.bearing_deg, plan.dist_to_line_px)
-        approach = self._approach_corner(runtime, adapter, frame, plan, now=now, align_camera=align_camera)
+        approach = (
+            self._preturn_corner(
+                runtime,
+                adapter,
+                frame,
+                plan,
+                continuing=preturn_continuing,
+                align_camera=align_camera,
+                tick_s=tick_s,
+            )
+            if look is not None and brake_target_px is None
+            else None
+        )
+        if approach is None:
+            approach = self._approach_corner(
+                runtime, adapter, frame, plan, now=now, align_camera=align_camera, tick_s=tick_s
+            )
         if approach is not None:
             self.missing_ticks = 0
             self._missing_recovery_streak = 0
@@ -1393,11 +1626,33 @@ class _ContinuousLinePatrol:
         if abs(plan.bearing_deg) <= 38.0:
             self._reset_pivot_lock()
 
+        if look is not None and brake_target_px is not None:
+            braked = self._brake_for_fish(
+                runtime, adapter, brake_target_px, gait="sprint" if self._read_sprint(runtime, frame) else "walk"
+            )
+            if braked is not None:
+                return braked
+
         careful = (
             abs(plan.preview_bearing_deg) >= CAREFUL_PREVIEW_DEG
             or abs(plan.bearing_deg) >= CAREFUL_BEARING_DEG
             or plan.reach_px < CAREFUL_REACH_PX
         )
+        pace: Pace | None = None
+        if (
+            careful
+            and look is not None
+            and look.preturn_ready()
+            and align_camera
+            and brake_target_px is None
+            and not has_fish_candidate
+            and abs(plan.bearing_deg) < CAREFUL_BEARING_DEG
+            and plan.reach_px >= CAREFUL_REACH_PX
+        ):
+            # Only the far look-ahead point is round a bend: walk on into it for a pre-turn instead of pulsing.
+            pace = look.pace_before_bend(plan, sprinting=self._read_sprint(runtime, frame))
+            if pace is not None:
+                careful = False
         from_rest = not self.walking
         self.start_walk(adapter)
         if (
@@ -1419,6 +1674,9 @@ class _ContinuousLinePatrol:
             currently_sprinting=self.currently_sprinting,
             straight_ticks=self.straight_ticks,
         )
+        if pace == "keep":
+            # The frame shows sprinting and a pre-turn still fits at the next one: sprint on into the bend.
+            want_sprint = enable_sprint
         self.sync_sprint(runtime, adapter, frame, now, want=want_sprint)
         if yaw_dx != 0 and align_camera:
             self._cam(runtime.controller, yaw_dx, 0)
@@ -2880,6 +3138,53 @@ def _save_camera_yaw_refinement(runtime: Runtime, store: CameraYawStore, learner
     )
 
 
+def _anticipation_store(runtime: Runtime) -> AnticipationStore | None:
+    """Where the look-ahead experiments keep what they learn for this game view size; `None` without one."""
+    size = getattr(getattr(runtime, "frame_viewport", None), "content_size", None)
+    if not isinstance(size, tuple) or len(size) != 2:
+        return None
+    try:
+        width, height = int(size[0]), int(size[1])
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return AnticipationStore((width, height))
+
+
+def _anticipate_fish(
+    look: PatrolAnticipation,
+    castable: Sequence[FishShadow],
+    *,
+    water_mask: Frame | None,
+    sprinting: bool,
+) -> tuple[bool, float | None]:
+    """`(has_fish_candidate, brake_target_px)` for a patrol step with the look-ahead experiments on.
+
+    No fish in cast range yet (those stop the patrol before this). Without a walk model to rely on, fish in view
+    slow the patrol as usual and nothing brakes early.
+    """
+    outlook = (
+        look.fish_outlook(
+            castable,
+            separated=lambda fish: is_fish_separated_by_land_barrier(fish, water_mask),
+            sprinting=sprinting,
+        )
+        if castable
+        else None
+    )
+    if look.options.sprint_hold:
+        look.note_sprint_choice(
+            sprinting=sprinting,
+            fish_in_view=outlook is not None and outlook.band is not None,
+            slow_down=outlook is not None and outlook.slow_down,
+        )
+    if outlook is None:
+        return (bool(castable), None)
+    candidate = outlook.slow_down if look.options.sprint_hold else True
+    return (candidate, outlook.target_px if look.options.early_brake else None)
+
+
 def run_inland_lake_fishing(
     runtime: Runtime,
     adapter: ForegroundInput,
@@ -3118,6 +3423,7 @@ def run_inland_lake_fishing(
 
     popup_state = _PatrolPopupState()
     budget: TimeBudget | None = None
+    look: PatrolAnticipation | None = None
 
     try:
         budget = start_budget()
@@ -3193,6 +3499,18 @@ def run_inland_lake_fishing(
                     False, 0, 0, 0, 0, "cast_aim_calibration_missing"
                 )
 
+        look_options = AnticipationOptions.from_params(params)
+        if look_options.enabled:
+            look = PatrolAnticipation(
+                look_options,
+                backend=seg_backend,
+                walk_model=lambda: patrol.walk_tracker,
+                yaw_model=lambda: patrol.camera_yaw,
+                store=_anticipation_store(runtime),
+                log=lambda text: runtime.log(text, detail=True),
+            )
+            patrol.anticipation = look
+
         stop_ctrl.start()
         tracker.try_detect_account(runtime, frame=start_frame)
         end_mode_zh = "终点自动掉头往返" if route_end_mode == "turnaround" else "到达白线终点停止"
@@ -3217,6 +3535,8 @@ def run_inland_lake_fishing(
             f"{quality_zh}，{end_mode_zh}，{sprint_zh}{fp_zh}{yaw_zh}；"
             f"2D 连续沿线追踪 + {seg_zh}，{light_zh(light, sunrise_h, sunset_h)}）。"
         )
+        if look is not None:
+            runtime.log(look.startup_note())
 
         while not runtime.stopped:
             if max_grid_steps > 0 and patrol.grid_steps >= max_grid_steps:
@@ -3240,6 +3560,7 @@ def run_inland_lake_fishing(
                 return InlandLakeFishingResult(
                     False, counters.catches, counters.casts, counters.eats, patrol.grid_steps, "empty_frame"
                 )
+            captured_frame = frame
 
             guard_status, frame = _guard_patrol_frame(
                 runtime,
@@ -3263,6 +3584,9 @@ def run_inland_lake_fishing(
                 return InlandLakeFishingResult(
                     False, counters.catches, counters.casts, counters.eats, patrol.grid_steps, guard_status
                 )
+            if look is not None:
+                # A frame taken again after a popup is not the one the walk model timed: no look-ahead from it.
+                look.begin_tick(fresh=frame is captured_frame)
 
             now_t = task_time.monotonic()
             if (
@@ -3322,6 +3646,8 @@ def run_inland_lake_fishing(
             if castable:
                 ready_fishes = [f for f in castable if is_ready_to_cast_inland(f, water_mask=water_mask)]
                 if ready_fishes:
+                    if look is not None:
+                        look.note_fish_in_range(sprinting=patrol.currently_sprinting)
                     best_fish = ready_fishes[0]
                     patrol.stop_walk(adapter)
                     patrol.sync_sprint(runtime, adapter, frame, now_t, want=False)
@@ -3400,6 +3726,13 @@ def run_inland_lake_fishing(
                 else:
                     approaching_fish = True
 
+            fish_candidate = approaching_fish or bool(castable)
+            brake_target: float | None = None
+            if look is not None and counters.range_retry is None:
+                fish_candidate, brake_target = _anticipate_fish(
+                    look, castable, water_mask=water_mask, sprinting=patrol.currently_sprinting
+                )
+
             plan = _plan_frame(frame, seg_res=seg_res)
             if debug_hud.is_active():
                 debug_hud.update_fishing(
@@ -3423,8 +3756,9 @@ def run_inland_lake_fishing(
                     now=now_t,
                     align_camera=align_camera,
                     loop_at_end=(route_end_mode == "turnaround"),
-                    has_fish_candidate=approaching_fish or bool(castable),
+                    has_fish_candidate=fish_candidate,
                     enable_sprint=enable_sprint and counters.range_retry is None,
+                    brake_target_px=brake_target,
                 )
             yaw_notice = patrol.take_camera_yaw_notice()
             if yaw_notice is not None:
@@ -3534,6 +3868,11 @@ def run_inland_lake_fishing(
             line_model=active_line_model,
             seg_backend=seg_backend,
         )
+        if look is not None:
+            look.save()
+            look_note = look.summary()
+            if look_note:
+                runtime.log(look_note, after_stop=runtime.stopped)
         if runtime.stopped:
             runtime.log(_summary("已停止"), after_stop=True)
         else:

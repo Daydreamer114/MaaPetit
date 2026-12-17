@@ -755,11 +755,13 @@ def white_line_steer_step(bearing_deg: float, last_bearing_deg: float, *, scale:
     return (False, dx if abs(dx) >= 12 else 0)
 
 
-def white_line_corner_leg_slope(plan: LineContour2DPlan, player_xy: tuple[float, float] | None = None) -> float | None:
+def white_line_corner_leg_slope(
+    plan: LineContour2DPlan, player_xy: tuple[float, float] | None = None, *, max_slope: float = _CORNER_MAX_SLOPE
+) -> float | None:
     """Screen slope (dy/dx) of the leg past a sharp corner ahead, or `None` if none is ahead.
 
     A sharp corner is ahead once both look-ahead points are on the next leg and it runs across the screen: the
-    slope is that of the line through them.
+    slope is that of the line through them. A larger `max_slope` also takes gentler bends (1.35: about 30 deg).
     """
     if not plan.found or plan.at_dead_end:
         return None
@@ -771,11 +773,15 @@ def white_line_corner_leg_slope(plan: LineContour2DPlan, player_xy: tuple[float,
     if abs(run) < _CORNER_MIN_RUN_PX or (tx - px) * run < 0.0:
         return None
     slope = (qy - ty) / run
-    return None if abs(slope) > _CORNER_MAX_SLOPE else slope
+    return None if abs(slope) > max_slope else slope
 
 
 def white_line_corner_ahead_px(
-    plan: LineContour2DPlan, player_xy: tuple[float, float] | None = None, *, leg_slope: float | None = None
+    plan: LineContour2DPlan,
+    player_xy: tuple[float, float] | None = None,
+    *,
+    leg_slope: float | None = None,
+    max_slope: float = _CORNER_MAX_SLOPE,
 ) -> float | None:
     """Screen px the character still has to walk straight on to reach a sharp corner, or `None` if none is ahead.
 
@@ -783,7 +789,7 @@ def white_line_corner_ahead_px(
     taken through the near point at `leg_slope` instead when given (a slope read over several frames). Negative
     once the character has walked past it.
     """
-    slope = white_line_corner_leg_slope(plan, player_xy)
+    slope = white_line_corner_leg_slope(plan, player_xy, max_slope=max_slope)
     if slope is None:
         return None
     px, py = (

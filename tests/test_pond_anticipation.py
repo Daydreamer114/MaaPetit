@@ -1,0 +1,800 @@
+"""Pond patrol look-ahead experiments (issue #770): early braking, corner pre-turns and sprint hold."""
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from maapetit.agent.action import inland_lake_fishing as ilf
+from maapetit.agent.coastal_vision import PLAYER_SCREEN_CENTER, FishShadow
+from maapetit.agent.inland_fishing_vision import is_ready_to_cast_inland
+from maapetit.agent.navigation.camera_yaw import GROUND_FORESHORTENING
+from maapetit.agent.navigation.line_contour import LineContour2DPlan, white_line_corner_ahead_px
+from maapetit.agent.pond_anticipation import (
+    BRAKE_OUTCOME_TICKS,
+    LATENCY_PRIOR_S,
+    MAX_FRAME_AGE_S,
+    OUTLIER_RESTART_STREAK,
+    PRETURN_CUT_PX,
+    PRETURN_FAIL_LIMIT,
+    PRETURN_RATIO_45,
+    PRETURN_RATIO_90,
+    SPRINT_MARGIN_DOWN_PX,
+    SPRINT_MARGIN_PRIOR_PX,
+    SPRINT_MARGIN_UP_PX,
+    SPRINT_SLOWDOWN_TICKS,
+    TICK_PRIOR_S,
+    AnticipationOptions,
+    AnticipationStore,
+    BendAhead,
+    PatrolAnticipation,
+    PreturnPlan,
+    RobustSeries,
+    bend_kind,
+    brake_due,
+    fish_band_advance,
+    leg_alignment,
+    plan_preturn,
+    preturn_ratio,
+    read_bend,
+)
+from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY
+
+from .test_inland_lake_fishing import _corner_plan, _CornerWalk
+
+ROOT = Path(__file__).resolve().parents[1]
+OX, OY = PLAYER_TILE_CENTER_XY
+ALL_ON = AnticipationOptions(early_brake=True, corner_preturn=True, sprint_hold=True)
+
+
+def _fish(cx: float, cy: float) -> FishShadow:
+    return FishShadow(
+        cx=float(cx),
+        cy=float(cy),
+        area_px=300,
+        peak_contrast=1.0,
+        box=(int(cx) - 10, int(cy) - 10, 20, 20),
+        dist_to_player=math.hypot(float(cx) - PLAYER_SCREEN_CENTER[0], float(cy) - PLAYER_SCREEN_CENTER[1]),
+    )
+
+
+def _leg_plan(near: tuple[float, float], far: tuple[float, float], *, found: bool = True) -> LineContour2DPlan:
+    def _bearing(xy: tuple[float, float]) -> float:
+        return math.degrees(math.atan2(xy[0] - OX, (OY - xy[1]) / GROUND_FORESHORTENING))
+
+    return LineContour2DPlan(
+        found=found,
+        at_dead_end=False,
+        bearing_deg=_bearing(near),
+        preview_bearing_deg=_bearing(far),
+        seed_xy=(float(OX), float(OY) - 24.0),
+        target_xy=near,
+        preview_xy=far,
+        dist_to_line_px=8.0,
+        reach_px=500.0,
+        rear_px=1200,
+        mask_px=12000,
+    )
+
+
+def _straight_leg(offset: float, heading_deg: float) -> LineContour2DPlan:
+    """A straight leg ahead passing `offset` px right of the feet, running `heading_deg` right of straight up."""
+    h = math.radians(heading_deg)
+
+    def _at(rise: float) -> tuple[float, float]:
+        along = rise / (GROUND_FORESHORTENING * math.cos(h))
+        return (float(OX) + offset + along * math.sin(h), float(OY) - rise)
+
+    return _leg_plan(_at(209.0), _at(309.0))
+
+
+def _bend_plan(ahead: float, *, slope: float, side: int) -> LineContour2DPlan:
+    """Both look-ahead points on a next leg at `slope` (screen dy/dx) toward `side`, a bend `ahead` px up."""
+    vy = float(OY) - float(ahead)
+    near = (float(OX) + side * 100.0, vy + side * 100.0 * slope)
+    far = (float(OX) + side * 200.0, vy + side * 200.0 * slope)
+    return _leg_plan(near, far)
+
+
+class _FakeWalk:
+    """The walk model's side of the look-ahead: steady speed, a fixed slide, releases and their outcomes."""
+
+    def __init__(self, *, speed: float = 300.0, stop: float = 12.0, ready: bool = True, sprint_ready: bool = True):
+        self.speed = float(speed)
+        self.stop = float(stop)
+        self.ready = ready
+        self.sprint_ready = sprint_ready
+        self.captured_at: float | None = 9.85
+        self.reason: str | None = None
+        self.releases: list[tuple[str, float, float | None]] = []
+        self.outcomes: dict[str, tuple[float, float]] = {}
+
+    @property
+    def model_ready(self) -> bool:
+        return self.ready
+
+    @property
+    def unavailable_reason(self) -> str | None:
+        return self.reason
+
+    @property
+    def last_frame_captured_at(self) -> float | None:
+        return self.captured_at
+
+    def gait_ready(self, gait: str) -> bool:
+        return self.ready if gait == "walk" else self.sprint_ready
+
+    def speed_px_s(self) -> float:
+        return self.speed
+
+    def stop_distance_px(self) -> float:
+        return self.stop
+
+    def hold_distance_px(self, gait: str, hold_s: float, *, from_rest: bool = True, include_glide: bool = True) -> float:
+        del gait, from_rest
+        return self.speed * float(hold_s) + (self.stop if include_glide else 0.0)
+
+    def note_release(self, *, tag: str, predicted_stop_px: float, frame_captured_at: float | None = None) -> None:
+        self.releases.append((tag, round(float(predicted_stop_px), 6), frame_captured_at))
+
+    def release_outcome(self, tag: str) -> tuple[float, float] | None:
+        return self.outcomes.pop(tag, None)
+
+
+class _FakeYaw:
+    px_per_deg = 18.25
+
+    def counts_for_deg(self, deg: float) -> int:
+        return int(round(self.px_per_deg * float(deg)))
+
+
+def _look(
+    options: AnticipationOptions = ALL_ON,
+    *,
+    walk: _FakeWalk | None = None,
+    yaw: _FakeYaw | None = None,
+    store: AnticipationStore | None = None,
+    now: float = 10.0,
+) -> tuple[PatrolAnticipation, list[float]]:
+    clock = [now]
+    look = PatrolAnticipation(
+        options,
+        backend="cpu",
+        walk_model=lambda: walk,
+        yaw_model=lambda: yaw,
+        store=store,
+        clock=lambda: clock[0],
+    )
+    return look, clock
+
+
+class _LookWalk(_CornerWalk):
+    """`_CornerWalk` with the look-ahead switched on: the walk model knows the walk's speed and slide.
+
+    Frames are acted on `lag_px` of walking after they are taken (0.15 s at the default 300 px/s), which is what
+    the walk model measures as their age. `brake_target` is passed on to the patrol as a fish ahead.
+    """
+
+    def __init__(
+        self,
+        ahead: float,
+        *,
+        options: AnticipationOptions,
+        ready: bool = True,
+        yaw: bool = True,
+        walking: bool = False,
+        **kwargs,
+    ) -> None:
+        super().__init__(ahead, **kwargs)
+        self.model = _FakeWalk(speed=self.px_per_s, stop=self.glide_px, ready=ready, sprint_ready=ready)
+        self.yaw = _FakeYaw() if yaw else None
+        self.now = 0.0
+        self.look = PatrolAnticipation(
+            options, walk_model=lambda: self.model, yaw_model=lambda: self.yaw, clock=lambda: self.now
+        )
+        self.patrol.anticipation = self.look
+        self.brake_target: float | None = None
+        self.releases = 0
+        release = self.adapter.release_key
+
+        def _release(code: int) -> None:
+            if self.held:
+                self.releases += 1
+            release(code)
+
+        self.adapter.release_key = _release
+        if walking:
+            self.patrol.walking = True
+            self.held = True
+            self.moved_held = True
+
+    def step(self) -> str:
+        self.model.captured_at = self.t
+        self.now = self.t + self.lag_px / self.px_per_s
+        self.look.begin_tick(fresh=True)
+        plan = _corner_plan(self.ahead)
+        held = self.held
+        if held:
+            self.ahead -= self.lag_px
+            self.moved_held = True
+        self._walked_s = 0.0
+        sent = len(self.cam)
+        status, _ = self.patrol.step(
+            self.runtime,
+            self.adapter,
+            np.zeros((720, 1280, 3), dtype=np.uint8),
+            plan,
+            now=self.t,
+            align_camera=True,
+            loop_at_end=True,
+            has_fish_candidate=False,
+            enable_sprint=False,
+            brake_target_px=self.brake_target,
+        )
+        self.t += 0.33
+        self.steps.append((held, white_line_corner_ahead_px(plan), self._walked_s, len(self.cam) - sent, status))
+        return status
+
+
+class PondAnticipationGeometryTests(unittest.TestCase):
+    def test_fish_band_is_where_walking_on_brings_the_fish_into_cast_range(self) -> None:
+        for cx, cy in ((640.0, 120.0), (900.0, 150.0), (420.0, 200.0), (1000.0, 380.0), (700.0, 300.0)):
+            with self.subTest(fish=(cx, cy)):
+                band = fish_band_advance(_fish(cx, cy))
+                assert band is not None
+                start, end = band
+
+                def ready(d: float, cx: float = cx, cy: float = cy) -> bool:
+                    return is_ready_to_cast_inland(_fish(cx, cy + d))
+
+                self.assertTrue(ready(start + 0.5))
+                self.assertTrue(ready((start + end) / 2.0))
+                self.assertTrue(ready(end - 0.5))
+                self.assertFalse(ready(end + 0.5))
+                if start > 0.0:
+                    self.assertFalse(ready(start - 0.5))
+        # Too far to the side ever to come into range, and already gone past it.
+        self.assertIsNone(fish_band_advance(_fish(640.0 + 530.0, 300.0)))
+        self.assertIsNone(fish_band_advance(_fish(640.0, 950.0)))
+
+    def test_brake_when_holding_on_would_overshoot_more_than_letting_go_falls_short(self) -> None:
+        self.assertTrue(brake_due(100.0, 60.0, 90.0))
+        self.assertFalse(brake_due(120.0, 60.0, 90.0))
+        self.assertTrue(brake_due(50.0, 60.0, 0.0))
+
+    def test_bend_kinds_and_pre_turn_shares(self) -> None:
+        self.assertEqual(bend_kind(88.0), "90")
+        self.assertEqual(bend_kind(-47.0), "45")
+        self.assertEqual(bend_kind(65.0), "oblique")
+        self.assertAlmostEqual(preturn_ratio(90.0), PRETURN_RATIO_90)
+        self.assertAlmostEqual(preturn_ratio(45.0), PRETURN_RATIO_45)
+        self.assertAlmostEqual(preturn_ratio(90.0, ratio_90=0.6, ratio_45=0.4), 0.6)
+        self.assertAlmostEqual(preturn_ratio(10.0, ratio_90=0.6, ratio_45=0.4), 0.25)
+
+    def test_pre_turn_ends_on_the_next_leg_facing_along_it(self) -> None:
+        speed = 300.0
+        v_ground = speed / GROUND_FORESHORTENING
+        for turn in (90.0, 45.0, 60.0, 110.0):
+            for side in (1, -1):
+                for ahead in (150.0, 60.0, 10.0, 0.0, -10.0):
+                    with self.subTest(turn=turn, side=side, ahead=ahead):
+                        plan = plan_preturn(ahead_px=ahead, turn_deg=turn, ratio=preturn_ratio(turn), speed_px_s=speed)
+                        assert plan is not None
+                        self.assertGreaterEqual(plan.wait_s, 0.0)
+                        self.assertGreaterEqual(plan.second_deg, -1e-9)
+                        self.assertAlmostEqual(plan.first_deg + plan.second_deg, turn)
+                        # Walk it on the ground: from `ahead` short of the bend at the origin, heading up (+y).
+                        x, y = 0.0, -max(0.0, ahead) / GROUND_FORESHORTENING
+                        y += v_ground * plan.wait_s
+                        heading = math.radians(side * plan.first_deg)
+                        x += v_ground * plan.cut_s * math.sin(heading)
+                        y += v_ground * plan.cut_s * math.cos(heading)
+                        leg = (side * math.sin(math.radians(turn)), math.cos(math.radians(turn)))
+                        self.assertAlmostEqual(x * leg[1] - y * leg[0], 0.0, places=6)  # On the next leg,
+                        self.assertGreater(x * leg[0] + y * leg[1], 0.0)  # past the bend,
+                        exit_px = PRETURN_CUT_PX / math.sin(math.radians(turn - preturn_ratio(turn) * turn))
+                        self.assertAlmostEqual(math.hypot(x, y), exit_px, places=6)  # where the cut meets it.
+                        if not plan.late:
+                            # The cut passes `PRETURN_CUT_PX` inside the bend.
+                            px, py = 0.0, -max(0.0, ahead) / GROUND_FORESHORTENING + v_ground * plan.wait_s
+                            inside = abs(px * y - py * x) / math.hypot(x - px, y - py)
+                            self.assertAlmostEqual(inside, PRETURN_CUT_PX, places=6)
+        self.assertIsNone(plan_preturn(ahead_px=-40.0, turn_deg=90.0, ratio=0.5, speed_px_s=speed))
+        self.assertIsNone(plan_preturn(ahead_px=100.0, turn_deg=90.0, ratio=0.5, speed_px_s=0.0))
+        far = plan_preturn(ahead_px=150.0, turn_deg=90.0, ratio=0.5, speed_px_s=speed)
+        assert far is not None
+        self.assertFalse(far.late)
+        self.assertAlmostEqual(far.first_deg, 45.0)
+        self.assertAlmostEqual(far.second_deg, 45.0)
+        near = plan_preturn(ahead_px=0.0, turn_deg=90.0, ratio=0.5, speed_px_s=speed)
+        assert near is not None
+        self.assertTrue(near.late)
+        self.assertEqual(near.wait_s, 0.0)
+        self.assertAlmostEqual(near.first_deg, 90.0)
+
+    def test_bend_read_from_both_look_ahead_points_on_the_next_leg(self) -> None:
+        square = read_bend(_corner_plan(120.0))
+        assert square is not None
+        self.assertEqual((square.side, square.kind), (-1, "90"))
+        self.assertAlmostEqual(square.turn_deg, 90.0)
+        self.assertAlmostEqual(square.ahead_px, 120.0)
+        bend45 = read_bend(_bend_plan(140.0, slope=-0.75, side=1))
+        assert bend45 is not None
+        self.assertEqual((bend45.side, bend45.kind), (1, "45"))
+        self.assertAlmostEqual(bend45.turn_deg, 45.0)
+        self.assertAlmostEqual(bend45.ahead_px, 140.0)
+        # Still on the leg walked, or a bend too gentle to tell from a wobble.
+        self.assertIsNone(read_bend(_corner_plan(400.0)))
+        self.assertIsNone(read_bend(_bend_plan(140.0, slope=-2.0, side=1)))
+
+    def test_leg_alignment_gives_heading_and_side_offset(self) -> None:
+        straight = leg_alignment(_leg_plan((OX + 20.0, OY - 209.0), (OX + 20.0, OY - 309.0)))
+        assert straight is not None
+        self.assertAlmostEqual(straight[0], 0.0)
+        self.assertAlmostEqual(straight[1], 20.0)
+        tilted = leg_alignment(_leg_plan((float(OX), OY - 200.0), (OX + 60.0, OY - 300.0)))
+        assert tilted is not None
+        self.assertAlmostEqual(tilted[0], math.degrees(math.atan2(60.0, 100.0 / GROUND_FORESHORTENING)))
+        self.assertAlmostEqual(tilted[1], -120.0)
+        self.assertIsNone(leg_alignment(_corner_plan(120.0)))  # Still bending.
+
+
+class PondAnticipationLearningTests(unittest.TestCase):
+    def test_robust_series_sets_outliers_aside_until_they_keep_coming(self) -> None:
+        series = RobustSeries(floor=0.04)
+        for value in (0.10, 0.11, 0.09, 0.10, 0.12):
+            self.assertTrue(series.add(value))
+        self.assertFalse(series.add(0.60))
+        self.assertAlmostEqual(series.estimate() or 0.0, 0.10)
+        for _ in range(OUTLIER_RESTART_STREAK - 2):
+            self.assertFalse(series.add(0.60))
+        self.assertTrue(series.add(0.60))
+        self.assertEqual(series.values, [0.60])
+        self.assertIsNone(series.estimate())
+
+    def test_store_round_trip_and_unreadable_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sub" / "pond-1280x720.json"
+            store = AnticipationStore((1280, 720), path=path)
+            self.assertEqual(store.load(), ({}, {}))
+            self.assertFalse(store.unreadable)
+            self.assertTrue(store.save({"latency/cpu/walk": [0.1, 0.12], "empty": []}, {"sprint_margin_px": 55.0}))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["content_size"], [1280, 720])
+            series, scalars = AnticipationStore((1280, 720), path=path).load()
+            self.assertEqual(series, {"latency/cpu/walk": [0.1, 0.12]})
+            self.assertEqual(scalars, {"sprint_margin_px": 55.0})
+            other = AnticipationStore((1920, 1080), path=path)
+            self.assertEqual(other.load(), ({}, {}))
+            self.assertTrue(other.unreadable)
+            path.write_text("{", encoding="utf-8")
+            broken = AnticipationStore((1280, 720), path=path)
+            self.assertEqual(broken.load(), ({}, {}))
+            self.assertTrue(broken.unreadable)
+        with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MAAPETIT_DATA_DIR": data_dir}):
+            default = AnticipationStore((1280, 720))
+            self.assertEqual(default.path, Path(data_dir) / "config" / "pond_anticipation" / "pond-1280x720.json")
+
+    def test_options_need_the_master_switch_and_read_angles(self) -> None:
+        self.assertFalse(AnticipationOptions.from_params({}).enabled)
+        self.assertFalse(
+            AnticipationOptions.from_params({"early_brake": True, "corner_preturn": True, "sprint_hold": True}).enabled
+        )
+        self.assertFalse(AnticipationOptions.from_params({"patrol_experiments": "true", "early_brake": True}).enabled)
+        self.assertFalse(AnticipationOptions.from_params({"patrol_experiments": True}).enabled)
+        only_brake = AnticipationOptions.from_params({"patrol_experiments": True, "early_brake": True})
+        self.assertEqual((only_brake.early_brake, only_brake.corner_preturn, only_brake.sprint_hold), (True, False, False))
+        angles = AnticipationOptions.from_params(
+            {"patrol_experiments": True, "corner_preturn": True, "corner_preturn_deg_90": 54, "corner_preturn_deg_45": "18"}
+        )
+        self.assertAlmostEqual(angles.preturn_ratio_90, 0.6)
+        self.assertAlmostEqual(angles.preturn_ratio_45, 0.4)
+        bad = AnticipationOptions.from_params(
+            {"patrol_experiments": True, "corner_preturn_deg_90": 80, "corner_preturn_deg_45": "x"}
+        )
+        self.assertEqual((bad.preturn_ratio_90, bad.preturn_ratio_45), (PRETURN_RATIO_90, PRETURN_RATIO_45))
+
+    def test_stop_prediction_needs_a_fresh_frame_and_a_ready_walk_model(self) -> None:
+        walk = _FakeWalk(speed=300.0, stop=12.0)
+        look, clock = _look(walk=walk)
+        self.assertIsNone(look.predict_stop("walk"))  # No frame stamped yet.
+        look.begin_tick(fresh=True)
+        prediction = look.predict_stop("walk")
+        assert prediction is not None
+        self.assertAlmostEqual(prediction.frame_age_s, 0.15)
+        self.assertAlmostEqual(prediction.stop_px, 300.0 * (0.15 + LATENCY_PRIOR_S) + 12.0)
+        self.assertAlmostEqual(prediction.tick_px, 300.0 * TICK_PRIOR_S)
+        look.begin_tick(fresh=False)  # Taken again after a popup.
+        self.assertIsNone(look.predict_stop("walk"))
+        look.begin_tick(fresh=True)
+        clock[0] = 9.85 + MAX_FRAME_AGE_S + 0.1
+        self.assertIsNone(look.predict_stop("walk"))
+        clock[0] = 10.0
+        walk.sprint_ready = False
+        self.assertIsNone(look.predict_stop("sprint"))
+        self.assertIsNotNone(look.predict_stop("walk"))
+        walk.ready = False
+        self.assertIsNone(look.predict_stop("walk"))
+        self.assertIsNone(_look(walk=None)[0].predict_stop("walk"))
+
+    def test_early_braking_learns_the_input_latency_from_where_it_stopped(self) -> None:
+        walk = _FakeWalk(speed=300.0, stop=12.0)
+        look, _ = _look(AnticipationOptions(early_brake=True), walk=walk)
+        for measured in (87.0, 86.0, 88.0, 87.0, 87.0):
+            look.begin_tick(fresh=True)
+            prediction = look.predict_stop("walk")
+            assert prediction is not None
+            look.commit_brake("brake_fish", prediction)
+            self.assertEqual(walk.releases[-1][0], "brake_fish")
+            self.assertEqual(walk.releases[-1][2], 9.85)
+            walk.outcomes["brake_fish"] = (prediction.stop_px, measured)
+        look.begin_tick(fresh=True)
+        self.assertAlmostEqual(look.latency_s("walk"), 0.10, places=2)
+        learned = look.predict_stop("walk")
+        assert learned is not None
+        self.assertAlmostEqual(learned.stop_px, 87.0, delta=1.0)
+        # A stop far off the rest (held up by something) does not move the latency.
+        look.commit_brake("brake_fish", learned)
+        walk.outcomes["brake_fish"] = (learned.stop_px, 400.0)
+        look.begin_tick(fresh=True)
+        self.assertAlmostEqual(look.latency_s("walk"), 0.10, places=2)
+        self.assertEqual(look.stats["brake_outcomes"], 6)
+        # An outcome that never comes is given up on.
+        look.commit_brake("brake_corner", learned)
+        for _ in range(BRAKE_OUTCOME_TICKS + 1):
+            look.begin_tick(fresh=True)
+        walk.outcomes["brake_corner"] = (80.0, 80.0)
+        look.begin_tick(fresh=True)
+        self.assertEqual(look.stats["brake_outcomes"], 6)
+        self.assertIn("提前刹车 7 次", look.summary())
+
+    def test_early_brake_tap_covers_a_short_way_with_the_slide(self) -> None:
+        walk = _FakeWalk(speed=300.0, stop=12.0)
+        look, _ = _look(walk=walk)
+        held = look.tap_hold_s("walk", 60.0)
+        assert held is not None
+        self.assertAlmostEqual(walk.hold_distance_px("walk", held), 60.0, delta=0.5)
+        self.assertIsNone(_look(walk=None)[0].tap_hold_s("walk", 60.0))
+
+    def test_sprint_hold_slows_down_only_for_fish_coming_into_range(self) -> None:
+        walk = _FakeWalk(speed=150.0, stop=10.0)
+        look, _ = _look(AnticipationOptions(sprint_hold=True), walk=walk)
+        look.begin_tick(fresh=True)
+        far, near = _fish(640.0, 115.0), _fish(640.0, 200.0)
+        aside, behind_land = _fish(640.0 + 530.0, 300.0), _fish(700.0, 150.0)
+        separated = lambda fish: fish is behind_land  # noqa: E731
+        # Sprinting: stop 150 * 0.2 + 10 = 40 px, one more frame 45 px, margin 40 px: bands from 125 px on can wait.
+        out = look.fish_outlook([far], separated=separated, sprinting=True)
+        assert out is not None
+        self.assertFalse(out.slow_down)
+        self.assertEqual(out.band and round(out.band[0]), 140)
+        out = look.fish_outlook([near, far], separated=separated, sprinting=True)
+        assert out is not None
+        self.assertTrue(out.slow_down)
+        self.assertEqual(out.band and round(out.band[0]), 55)
+        # Walking stays walking toward a fish that comes into range; fish that never do are no reason to.
+        out = look.fish_outlook([far], separated=separated, sprinting=False)
+        assert out is not None
+        self.assertTrue(out.slow_down)
+        out = look.fish_outlook([aside, behind_land], separated=separated, sprinting=True)
+        assert out is not None
+        self.assertEqual((out.target_px, out.band, out.slow_down), (None, None, False))
+        # With early braking too, sprinting goes on and the brake stops in the band.
+        both, _ = _look(AnticipationOptions(early_brake=True, sprint_hold=True), walk=walk)
+        both.begin_tick(fresh=True)
+        out = both.fish_outlook([near], separated=separated, sprinting=True)
+        assert out is not None
+        self.assertFalse(out.slow_down)
+        self.assertIsNotNone(out.target_px)
+        self.assertIsNone(_look(walk=None)[0].fish_outlook([near], separated=separated, sprinting=True))
+
+    def test_sprint_hold_learns_its_margin_from_early_and_late_exits(self) -> None:
+        walk = _FakeWalk(speed=150.0, stop=10.0)
+        look, _ = _look(AnticipationOptions(sprint_hold=True), walk=walk)
+        look.note_sprint_choice(sprinting=True, fish_in_view=True, slow_down=True)
+        for _ in range(SPRINT_SLOWDOWN_TICKS + 1):
+            look.begin_tick(fresh=True)
+        self.assertEqual(look.stats["sprint_early_exits"], 1)
+        self.assertAlmostEqual(look.sprint_margin_px, SPRINT_MARGIN_PRIOR_PX - SPRINT_MARGIN_DOWN_PX)
+        # A slowdown followed by a fish in range was right.
+        look.note_sprint_choice(sprinting=True, fish_in_view=True, slow_down=True)
+        look.begin_tick(fresh=True)
+        look.note_fish_in_range(sprinting=False)
+        for _ in range(SPRINT_SLOWDOWN_TICKS + 2):
+            look.begin_tick(fresh=True)
+        self.assertEqual(look.stats["sprint_early_exits"], 1)
+        # Sprinting on past a fish that then came into range at sprint speed: slow down sooner next time.
+        look.note_sprint_choice(sprinting=True, fish_in_view=True, slow_down=False)
+        look.note_fish_in_range(sprinting=True)
+        self.assertEqual(look.stats["sprint_late_exits"], 1)
+        self.assertAlmostEqual(
+            look.sprint_margin_px, SPRINT_MARGIN_PRIOR_PX - SPRINT_MARGIN_DOWN_PX + SPRINT_MARGIN_UP_PX
+        )
+        # A fish that came into view already in range is not a late exit.
+        look.note_sprint_choice(sprinting=True, fish_in_view=False, slow_down=False)
+        look.note_fish_in_range(sprinting=True)
+        self.assertEqual(look.stats["sprint_late_exits"], 1)
+
+    def test_pre_turn_reads_square_corners_at_once_and_other_bends_twice(self) -> None:
+        look, _ = _look(walk=_FakeWalk(), yaw=_FakeYaw())
+        self.assertTrue(look.preturn_ready())
+        square = look.read_bend(_corner_plan(120.0), continuing=False)
+        assert square is not None
+        self.assertTrue(square.confirmed)
+        # A look-ahead point pulled off the line tilts the reading a little: still a square corner, counted level once.
+        tilted = look.read_bend(_corner_plan(120.0, slope=0.3), continuing=False)
+        assert tilted is not None
+        self.assertEqual(tilted.kind, "90")
+        first = look.read_bend(_bend_plan(160.0, slope=-0.75, side=1), continuing=False)
+        assert first is not None
+        self.assertFalse(first.confirmed)
+        second = look.read_bend(_bend_plan(110.0, slope=-0.70, side=1), continuing=True)
+        assert second is not None
+        self.assertTrue(second.confirmed)
+        self.assertEqual(second.kind, "45")
+        # Not walked on toward it since: start over.
+        again = look.read_bend(_bend_plan(110.0, slope=-0.70, side=1), continuing=False)
+        assert again is not None
+        self.assertFalse(again.confirmed)
+        self.assertFalse(_look(walk=_FakeWalk(), yaw=None)[0].preturn_ready())
+        self.assertFalse(_look(AnticipationOptions(early_brake=True), walk=_FakeWalk(), yaw=_FakeYaw())[0].preturn_ready())
+
+    def test_pre_turn_learns_its_timing_and_second_turn_and_gives_up_on_failing_bends(self) -> None:
+        walk = _FakeWalk(speed=300.0, stop=12.0)
+        look, _ = _look(walk=walk, yaw=_FakeYaw())
+        look.begin_tick(fresh=True)
+        prediction = look.predict_stop("walk")
+        assert prediction is not None
+        bend = BendAhead(ahead_px=150.0, turn_deg=90.0, side=-1, kind="90")
+        planned = look.plan_preturn(bend, prediction)
+        assert planned is not None
+        base, lead, fix = planned
+        self.assertEqual((lead, fix), (0.0, 0.0))
+        # Ending up turned 5 deg too far left and 10 px inside the next leg, three times over.
+        for _ in range(3):
+            look.start_preturn(bend, base, prediction, lead, fix)
+            self.assertTrue(look.preturn_pending)
+            look.observe_after_preturn(_straight_leg(10.0, 5.0))
+            self.assertFalse(look.preturn_pending)
+        planned = look.plan_preturn(bend, prediction)
+        assert planned is not None
+        learned, lead, fix = planned
+        self.assertAlmostEqual(fix, -5.0, places=6)
+        self.assertAlmostEqual(learned.second_deg, base.second_deg - 5.0, places=6)
+        # Turned too early: wait longer before the first turn.
+        self.assertAlmostEqual(lead, -10.0 / (300.0 / GROUND_FORESHORTENING), places=6)
+        self.assertGreater(learned.wait_s, base.wait_s)
+        # Failures: off the line, still needing a turn in place.
+        look.start_preturn(bend, base, prediction, lead, fix)
+        look.observe_after_preturn(_leg_plan((OX, OY - 209.0), (OX, OY - 309.0), found=False))
+        self.assertIsNotNone(look.read_bend(_corner_plan(120.0), continuing=False))
+        look.start_preturn(bend, base, prediction, lead, fix)
+        look.observe_after_preturn(_corner_plan(40.0))  # The line still far round.
+        self.assertEqual(look.stats["preturn_failures"], PRETURN_FAIL_LIMIT)
+        self.assertIsNone(look.read_bend(_corner_plan(120.0), continuing=False))
+        self.assertIsNotNone(look.read_bend(_bend_plan(160.0, slope=-0.75, side=1), continuing=False))
+        # Fishing or a popup right after a pre-turn: nothing to judge it on.
+        look.start_preturn(bend, base, prediction, lead, fix)
+        look.abandon_preturn()
+        self.assertFalse(look.preturn_pending)
+
+    def test_pace_before_a_bend_keeps_sprinting_only_with_room_for_a_pre_turn(self) -> None:
+        straight_with_bend_far_ahead = _corner_plan(213.0)
+        slow = _FakeWalk(speed=150.0)
+        look, _ = _look(walk=slow, yaw=_FakeYaw())
+        look.begin_tick(fresh=True)
+        self.assertEqual(look.pace_before_bend(straight_with_bend_far_ahead, sprinting=False), "walk")
+        self.assertEqual(look.pace_before_bend(straight_with_bend_far_ahead, sprinting=True), "keep")
+        fast, _ = _look(walk=_FakeWalk(speed=500.0), yaw=_FakeYaw())
+        fast.begin_tick(fresh=True)
+        self.assertEqual(fast.pace_before_bend(straight_with_bend_far_ahead, sprinting=True), "walk")
+        self.assertIsNone(_look(walk=slow, yaw=None)[0].pace_before_bend(straight_with_bend_far_ahead, sprinting=False))
+
+    def test_learning_is_kept_between_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pond-1280x720.json"
+            walk = _FakeWalk(speed=300.0, stop=12.0)
+            options = AnticipationOptions(sprint_hold=True)
+            look, _ = _look(options, walk=walk, store=AnticipationStore((1280, 720), path=path))
+            for _ in range(3):
+                look.begin_tick(fresh=True)
+                prediction = look.predict_stop("walk")
+                assert prediction is not None
+                look.commit_brake("brake_fish", prediction)
+                walk.outcomes["brake_fish"] = (prediction.stop_px, prediction.stop_px + 30.0)
+            look.begin_tick(fresh=True)
+            look.note_sprint_choice(sprinting=True, fish_in_view=True, slow_down=False)
+            look.note_fish_in_range(sprinting=True)
+            self.assertTrue(look.save())
+            again, _ = _look(options, walk=walk, store=AnticipationStore((1280, 720), path=path))
+            self.assertAlmostEqual(again.latency_s("walk"), look.latency_s("walk"))
+            self.assertGreater(again.latency_s("walk"), LATENCY_PRIOR_S)
+            self.assertAlmostEqual(again.latency_s("sprint"), LATENCY_PRIOR_S)
+            self.assertAlmostEqual(again.sprint_margin_px, SPRINT_MARGIN_PRIOR_PX + SPRINT_MARGIN_UP_PX)
+            self.assertFalse(again.store_was_unreadable)
+
+    def test_startup_note_says_what_falls_back(self) -> None:
+        self.assertIn("未开启走路标定", _look(walk=None)[0].startup_note())
+        unsure = _FakeWalk(ready=False)
+        unsure.reason = "置信度不足"
+        self.assertIn("置信度不足", _look(walk=unsure)[0].startup_note())
+        self.assertIn("镜头旋转标定暂不可用", _look(walk=_FakeWalk(), yaw=None)[0].startup_note())
+        note = _look(AnticipationOptions(sprint_hold=True), walk=_FakeWalk(), yaw=None)[0].startup_note()
+        self.assertIn("疾跑保持", note)
+        self.assertNotIn("镜头旋转标定", note)
+
+
+class PondAnticipationPatrolTests(unittest.TestCase):
+    def test_experiments_without_calibrations_walk_to_the_corner_as_before(self) -> None:
+        for options, ready, yaw in (
+            (ALL_ON, False, False),
+            (ALL_ON, False, True),
+            (AnticipationOptions(corner_preturn=True), True, False),
+        ):
+            with self.subTest(options=options, walk_model=ready, camera_yaw=yaw):
+                plain = _CornerWalk(330.0)
+                look = _LookWalk(330.0, options=options, ready=ready, yaw=yaw)
+                for _ in range(6):
+                    plain.step()
+                    look.step()
+                self.assertEqual(look.steps, plain.steps)
+                self.assertEqual(look.cam, plain.cam)
+
+    def test_corner_pre_turn_takes_a_square_corner_without_stopping(self) -> None:
+        walk = _LookWalk(330.0, options=AnticipationOptions(corner_preturn=True))
+        statuses = [walk.step() for _ in range(4)]
+        self.assertEqual(statuses, ["moved"] * 4)
+        # Walked on into the bend without pulses or a stop, and took it in two turns to the left on the move.
+        self.assertEqual(walk.releases, 0)
+        self.assertTrue(walk.held)
+        self.assertEqual([s[3] for s in walk.steps[:3]], [0, 0, 0])
+        counts = _FakeYaw().counts_for_deg(45.0)
+        self.assertTrue(all(dx < 0 for dx in walk.cam))
+        self.assertEqual(sum(walk.cam), -2 * counts)
+        self.assertTrue(walk.look.preturn_pending)
+        self.assertEqual(walk.look.stats["preturns_90"], 1)
+        # Without the camera yaw profile the same walk pulses up to the corner and stops there as usual.
+        usual = _LookWalk(330.0, options=AnticipationOptions(corner_preturn=True), yaw=False)
+        for _ in range(4):
+            usual.step()
+        self.assertGreater(usual.releases, 0)
+
+    def test_early_brake_lets_go_before_the_corner_so_the_slide_ends_at_it(self) -> None:
+        walk = _LookWalk(160.0, options=AnticipationOptions(early_brake=True), walking=True)
+        self.assertEqual(walk.step(), "moved")  # 72 + 45 px is short of 160: hold on.
+        self.assertTrue(walk.held)
+        self.assertEqual(walk.model.releases, [])
+        self.assertEqual(walk.step(), "moved")  # Now it is due: let go.
+        self.assertFalse(walk.held)
+        self.assertEqual(walk.model.releases, [("brake_corner", 72.0, 0.33)])
+        self.assertLessEqual(walk.ahead, 25.0)
+        self.assertEqual(walk.step(), "pivoted")  # At the corner: turn there, no tap needed.
+        # Off, the same walk stops at once and taps on.
+        plain = _CornerWalk(160.0)
+        plain.patrol.walking = plain.held = plain.moved_held = True
+        plain.step()
+        self.assertFalse(plain.held)
+
+    def test_early_brake_stops_for_a_fish_coming_into_range(self) -> None:
+        walk = _LookWalk(2000.0, options=AnticipationOptions(early_brake=True), walking=True)
+        walk.brake_target = 300.0
+        self.assertEqual(walk.step(), "moved")
+        self.assertTrue(walk.held)  # Not due yet: walk on as usual.
+        walk.brake_target = 100.0
+        self.assertEqual(walk.step(), "moved")
+        self.assertFalse(walk.held)
+        self.assertEqual([r[0] for r in walk.model.releases], ["brake_fish"])
+        # Standing a little short: one measured tap.
+        walk.brake_target = 60.0
+        before = walk.ahead
+        self.assertEqual(walk.step(), "moved")
+        self.assertFalse(walk.held)
+        self.assertAlmostEqual(before - walk.ahead, 60.0, delta=1.0)
+        # Farther than a tap: walk on as usual.
+        walk.brake_target = 200.0
+        walk.step()
+        self.assertTrue(walk.held)
+
+    def test_anticipated_fish_set_the_sprint_and_the_brake_target(self) -> None:
+        walk = _FakeWalk(speed=150.0, stop=10.0)
+        far, near, aside = _fish(640.0, 115.0), _fish(640.0, 200.0), _fish(640.0 + 530.0, 300.0)
+        hold, _ = _look(AnticipationOptions(sprint_hold=True), walk=walk)
+        hold.begin_tick(fresh=True)
+        self.assertEqual(ilf._anticipate_fish(hold, [far], water_mask=None, sprinting=True), (False, None))
+        self.assertEqual(ilf._anticipate_fish(hold, [near], water_mask=None, sprinting=True), (True, None))
+        self.assertEqual(ilf._anticipate_fish(hold, [aside], water_mask=None, sprinting=False), (False, None))
+        self.assertEqual(ilf._anticipate_fish(hold, [], water_mask=None, sprinting=True), (False, None))
+        brake, _ = _look(AnticipationOptions(early_brake=True), walk=walk)
+        brake.begin_tick(fresh=True)
+        candidate, target = ilf._anticipate_fish(brake, [near], water_mask=None, sprinting=False)
+        self.assertTrue(candidate)
+        self.assertIsNotNone(target)
+        assert target is not None
+        self.assertAlmostEqual(target, 55.0 + 35.0)
+        # Without a walk model: fish in view slow the patrol as usual, nothing brakes early.
+        blind, _ = _look(walk=None)
+        self.assertEqual(ilf._anticipate_fish(blind, [aside], water_mask=None, sprinting=True), (True, None))
+        self.assertEqual(ilf._anticipate_fish(blind, [], water_mask=None, sprinting=True), (False, None))
+
+    def test_learning_store_follows_the_game_view_size(self) -> None:
+        def _runtime(size: object) -> SimpleNamespace:
+            return SimpleNamespace(frame_viewport=SimpleNamespace(content_size=size))
+
+        with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MAAPETIT_DATA_DIR": data_dir}):
+            store = ilf._anticipation_store(_runtime((1280, 720)))
+            assert store is not None
+            self.assertEqual(store.path, Path(data_dir) / "config" / "pond_anticipation" / "pond-1280x720.json")
+        self.assertIsNone(ilf._anticipation_store(SimpleNamespace()))
+        self.assertIsNone(ilf._anticipation_store(_runtime(None)))
+        self.assertIsNone(ilf._anticipation_store(_runtime((0, 720))))
+
+    def test_task_options_are_off_by_default_and_translated(self) -> None:
+        fishing_cfg = json.loads((ROOT / "tasks" / "Fishing.json").read_text(encoding="utf-8"))
+        zh_i18n = json.loads((ROOT / "resource" / "i18n" / "zh_cn.json").read_text(encoding="utf-8"))
+        en_i18n = json.loads((ROOT / "resource" / "i18n" / "en_us.json").read_text(encoding="utf-8"))
+        task = next(t for t in fishing_cfg["task"] if t["name"] == "fishing_inland_lake")
+        self.assertIn("InlandLakeFishing_PatrolExperiments", task["option"])
+        options = fishing_cfg["option"]
+        master = options["InlandLakeFishing_PatrolExperiments"]
+        self.assertEqual(master["default_case"], "No")
+        cases = {c["name"]: c for c in master["cases"]}
+        self.assertEqual(
+            cases["Yes"]["option"],
+            ["InlandLakeFishing_EarlyBrake", "InlandLakeFishing_CornerPreturn", "InlandLakeFishing_SprintHold"],
+        )
+        refs = [master["label"], master["description"]]
+        for name, param in (
+            ("InlandLakeFishing_PatrolExperiments", "patrol_experiments"),
+            ("InlandLakeFishing_EarlyBrake", "early_brake"),
+            ("InlandLakeFishing_CornerPreturn", "corner_preturn"),
+            ("InlandLakeFishing_SprintHold", "sprint_hold"),
+        ):
+            opt = options[name]
+            self.assertEqual(opt["type"], "switch")
+            self.assertEqual(opt["default_case"], "No")
+            by_case = {c["name"]: c for c in opt["cases"]}
+            for case, value in (("Yes", True), ("No", False)):
+                override = by_case[case]["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]
+                self.assertIs(override[param], value)
+            refs += [opt["label"], opt["description"]]
+        angles = options["InlandLakeFishing_CornerPreturnAngles"]
+        self.assertEqual(
+            {c["name"]: c.get("option") for c in options["InlandLakeFishing_CornerPreturn"]["cases"]}["Yes"],
+            ["InlandLakeFishing_CornerPreturnAngles"],
+        )
+        override = angles["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]
+        self.assertEqual(override, {"corner_preturn_deg_90": "{preturn_deg_90}", "corner_preturn_deg_45": "{preturn_deg_45}"})
+        import re
+
+        params: dict[str, object] = {"patrol_experiments": True, "corner_preturn": True}
+        for field in angles["inputs"]:
+            self.assertEqual(field["pipeline_type"], "int")
+            self.assertRegex(field["default"], field["verify"])
+            for bad in ("0", "100", "4.5", ""):
+                self.assertIsNone(re.fullmatch(field["verify"], bad))
+            params[f"corner_{field['name']}"] = int(field["default"])
+            refs += [field["label"], field["pattern_msg"]]
+        refs += [angles["label"], angles["description"]]
+        parsed = AnticipationOptions.from_params(params)
+        self.assertAlmostEqual(parsed.preturn_ratio_90, PRETURN_RATIO_90)
+        self.assertAlmostEqual(parsed.preturn_ratio_45, PRETURN_RATIO_45)
+        for ref in refs:
+            self.assertTrue(ref.startswith("$"))
+            self.assertIn(ref[1:], zh_i18n)
+            self.assertIn(ref[1:], en_i18n)
+        # Unset (an older config) means off.
+        common = json.loads((ROOT / "resource" / "pipeline" / "common.json").read_text(encoding="utf-8"))
+        self.assertFalse(
+            AnticipationOptions.from_params(common["MaaPetit_InlandLakeFishing"]["custom_action_param"]).enabled
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
