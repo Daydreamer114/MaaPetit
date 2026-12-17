@@ -90,6 +90,22 @@ MIN_SHIFT_QUALITY = 0.35
 PAUSE_SLACK_S = 0.3
 # A turn this unknown makes everything before cruise depend on it (`WalkRun.fit_after`).
 UNKNOWN_TURN_SKIP_S = 0.45
+# How far off the expected shift between two frames may be (px: a base plus a share of the shift, the share
+# shrinking as the gait's confidence grows); on repeating ground it decides whether a shift is taken.
+PRED_SIGMA_BASE_PX = 4.0
+PRED_SIGMA_REL_CONFIDENT = 0.10
+PRED_SIGMA_REL_UNSURE = 0.20
+# A frame the model says comes after the stop, but whose ground moved this much more than the model expects
+# since the frame before, shows the character still going: the run stays open (for at most `MAX_OVERRUN_S`)
+# until a frame shows it still.
+OVERRUN_PX = 6.0
+MAX_OVERRUN_S = 0.8
+OVERRUN_POLL_S = 0.06
+# Runs whose presses turned the character more than this (deg) are scored by category but left out of the
+# gait confidence, which speaks for walking on straight ahead (what #770 predicts).
+STRAIGHT_TURN_DEG = 20.0
+# The gait confidence follows the median relative error of this many latest scored runs.
+CONFIDENCE_WINDOW = 15
 # A tap this close to a corner read ahead is the corner walk-on (`_approach_corner`).
 CORNER_CATEGORY_TILES = 2.7
 DIRECTION_CHANGE_DEG = 10.0
@@ -165,6 +181,17 @@ class _Run:
     increments: list[Increment] = field(default_factory=list)
     flags: set[str] = field(default_factory=set)
     gaps: int = 0
+    # When a frame first showed the character still going past the model's stop (see `OVERRUN_PX`).
+    overrun_since: float | None = None
+
+    def held_at(self, t: float) -> bool:
+        return any(p.t_down <= t and (p.t_up is None or t < p.t_up) for p in self.presses)
+
+    def gait_now(self) -> Gait:
+        """The gait the run is in after its last switch."""
+        if not self.switches:
+            return self.gait0
+        return max(self.switches, key=lambda s: s.t).gait
 
     def presses_rel(self, *, release_at: float | None = None) -> tuple[Press, ...]:
         out: list[Press] = []
@@ -225,6 +252,9 @@ class _SessionCounts:
     frames: int = 0
     measured: int = 0
     unmeasured: int = 0
+    # Measured shifts on repeating ground taken by the expected shift, and ones the ground put a whole tile away.
+    ambiguous: int = 0
+    realigned: int = 0
     runs: int = 0
     learnable: int = 0
     outliers: int = 0
@@ -370,6 +400,13 @@ class PondWalkTracker:
             return False
         return self.position.estimate().trusted
 
+    @property
+    def facing_offset_deg(self) -> float | None:
+        """How far the character faces from the camera's forward (deg); `None` when not known."""
+        if self.failed or self._facing is None:
+            return None
+        return abs(_wrap180(self._facing))
+
     # -- model queries (#770); px along the camera's forward axis -------------------------------------
     @property
     def px_per_tile(self) -> float:
@@ -498,8 +535,13 @@ class PondWalkTracker:
             if self._external is not None:
                 run.flags.add("external")
             self._run = run
-        elif abs(_wrap180(_angle_deg(direction) - _angle_deg(run.direction))) > DIRECTION_CHANGE_DEG:
-            run.flags.add("direction")
+        else:
+            if abs(_wrap180(_angle_deg(direction) - _angle_deg(run.direction))) > DIRECTION_CHANGE_DEG:
+                run.flags.add("direction")
+            run.overrun_since = None
+            if run.gait_now() != self._gait:
+                # The gait changed while the character glided on without keys: it moves in it from this press.
+                run.switches.append(GaitSwitch(now, self._gait))
         angle = _angle_deg(direction)
         turn = None if self._facing is None else abs(_wrap180(angle - self._facing))
         if turn is None:
@@ -526,10 +568,12 @@ class PondWalkTracker:
 
     @_guarded(None)
     def note_sprint_state(self, sprinting: bool, *, frame: Frame | None = None) -> None:
-        """The sprint glow read off a frame (sprint is a mode that stays on while standing).
+        """The sprint glow read off a frame.
 
         A reading from before the last toggle showed is ignored. One taken before the run's first press tells
-        the gait the run started in; any other disagreement with the toggles sent marks the run unreliable.
+        the gait the run started in. The game may leave sprint once the keys are let go, so a reading taken
+        with no key held only sets the gait of the next press; one taken while a key was held that disagrees
+        with the toggles sent marks the run unreliable.
         """
         gait: Gait = "sprint" if sprinting else "walk"
         if gait == self._gait:
@@ -546,17 +590,25 @@ class PondWalkTracker:
             run.gait0 = gait
             self._gait = gait
             return
-        if run is not None and self._moving(run, t):
+        if run is not None and run.held_at(t) and self._moving(run, t):
             run.flags.add("gait")
         self._switch_gait(gait, t)
 
     def _switch_gait(self, gait: Gait, t: float) -> None:
+        """Gait from `t` on. With no key held then, the glide keeps the gait it was let go in: the switch lands
+        on the next press of the run (now, or in `_on_press` when it comes)."""
         if gait == self._gait:
             return
         self._gait = gait
         run = self._run
-        if run is not None:
+        if run is None:
+            return
+        if run.held_at(t):
             run.switches.append(GaitSwitch(t, gait))
+            return
+        later = [p.t_down for p in run.presses if p.t_down > t]
+        if later:
+            run.switches.append(GaitSwitch(min(later), gait))
 
     @_guarded(None)
     def note_camera(self, dx: float, dy: float) -> None:
@@ -677,6 +729,12 @@ class PondWalkTracker:
         """A start-to-stop run is still going on (or has not been seen to end on a frame yet)."""
         return self._run is not None
 
+    @property
+    def overrunning(self) -> bool:
+        """The last frames showed the character still going after the model's stop (see `settle_wait_s`)."""
+        run = self._run
+        return (not self.failed) and run is not None and run.overrun_since is not None
+
     @_guarded(0.0)
     def settle_wait_s(self) -> float:
         """Seconds until the character should stand still by the model (0 when it does, or a key is held).
@@ -687,6 +745,8 @@ class PondWalkTracker:
         run = self._run
         if run is None or self._held:
             return 0.0
+        if run.overrun_since is not None:
+            return OVERRUN_POLL_S
         end = run.trace(self.params).motion_end
         if end is None:
             return 0.0
@@ -771,6 +831,8 @@ class PondWalkTracker:
         measured = False
         right = forward = 0.0
         dx_px = dy_px = sigma_px = 0.0
+        # How much farther the ground moved along the run than the model expects between the two frames (px).
+        excess_px: float | None = None
         side = self.params.side_scale
         sx, sy = self.tile_px
         if prev is not None:
@@ -784,20 +846,37 @@ class PondWalkTracker:
             if usable and prev.prep is not None and prep is not None:
                 pred_dx, pred_dy = -pred_r * sx * side, pred_f * sy
                 conf = self.gait_confidence(self._gait)
-                search = 30.0 + 0.35 * math.hypot(pred_dx, pred_dy) + 50.0 * (1.0 - conf)
+                pred_px = math.hypot(pred_dx, pred_dy)
+                search = 30.0 + 0.35 * pred_px + 50.0 * (1.0 - conf)
+                ppd = self._ppd if (self._ppd is not None and self._ppd > 0) else None
+                # The camera turn heard of (right positive), undone before matching when its size is known.
+                known_turn = turn_px / ppd if ppd is not None else 0.0
                 shift = measure_ground_shift(
-                    prev.prep, prep, predicted=(pred_dx, pred_dy), search_px=search, tile_px=(sx, sy)
+                    prev.prep,
+                    prep,
+                    predicted=(pred_dx, pred_dy),
+                    search_px=search,
+                    tile_px=(sx, sy),
+                    rotation_deg=known_turn,
+                    prediction_sigma_px=PRED_SIGMA_BASE_PX
+                    + pred_px * (PRED_SIGMA_REL_CONFIDENT + PRED_SIGMA_REL_UNSURE * (1.0 - conf)),
                 )
+                # A turn of unknown size explains any swing of the ground; otherwise only the turn heard of.
+                unexplained = 0.0
+                if shift is not None and not (ppd is None and abs(turn_px) > 0.0):
+                    unexplained = abs(shift.rotation_deg - known_turn)
                 if (
                     shift is not None
                     and shift.quality >= MIN_SHIFT_QUALITY
-                    and (abs(turn_px) > 0.0 or abs(shift.rotation_deg) <= MAX_UNEXPLAINED_TURN_DEG)
+                    and unexplained <= MAX_UNEXPLAINED_TURN_DEG
                 ):
                     measured = True
                     dx_px, dy_px = shift.dx, shift.dy
                     sigma_px = 2.0 + 0.04 * math.hypot(dx_px, dy_px) + shift.residual_px
                     right = -dx_px / (sx * side)
                     forward = dy_px / sy
+                    self.counts.ambiguous += int(shift.ambiguous)
+                    self.counts.realigned += int(shift.realigned)
             if not measured:
                 if self._chain_broken:
                     right = forward = 0.0
@@ -807,6 +886,10 @@ class PondWalkTracker:
             sigma_tiles = (0.02 + 0.03 * step) if measured else (0.05 + 0.2 * step)
             self.position.advance(right, forward, sigma_tiles)
             run = self._run
+            if run is not None and measured:
+                r, f = run.direction
+                along = (right - pred_r) * r + (forward - pred_f) * f
+                excess_px = along * math.hypot(r * sx * side, f * sy)
             if run is not None and prev.t >= run.origin - 1e-6:
                 if measured and time_known and prev.time_known and not paused:
                     if len(run.increments) < MAX_RUN_INCREMENTS:
@@ -827,25 +910,38 @@ class PondWalkTracker:
         self._frames.append(rec)
         self._chain_broken = prep is None
         run = self._run
-        if run is not None and time_known and not self._held and not self._moving(run, t):
-            self._close_run(settled=True)
+        if run is not None and time_known and not self._held and not self._model_moving(run, t):
+            if excess_px is not None and excess_px > OVERRUN_PX:
+                # Still going past the model's stop: wait for a frame that shows the character still.
+                if run.overrun_since is None:
+                    run.overrun_since = t
+                if t - run.overrun_since > MAX_OVERRUN_S:
+                    self._close_run(settled=False, rest_at=t)
+            else:
+                rest_at = prev.t if (prev is not None and run.overrun_since is not None) else None
+                self._close_run(settled=True, rest_at=rest_at)
         self._resolve_releases(rec)
 
     # -- runs -----------------------------------------------------------------------------------------
-    def _moving(self, run: _Run, t: float) -> bool:
+    def _model_moving(self, run: _Run, t: float) -> bool:
         if run.held:
             return True
         end = run.trace(self.params).motion_end
         return end is not None and t < run.origin + end + SETTLE_MARGIN_S
 
-    def _close_run(self, *, settled: bool) -> None:
+    def _moving(self, run: _Run, t: float) -> bool:
+        """Moving by the model, or seen still going past the model's stop (`OVERRUN_PX`)."""
+        return run.overrun_since is not None or self._model_moving(run, t)
+
+    def _close_run(self, *, settled: bool, rest_at: float | None = None) -> None:
+        """End the run; `rest_at`: when a frame showed the character still, if later than the model's stop."""
         run = self._run
         if run is None:
             return
         self._run = None
         trace = run.trace(self.params)
         end = trace.motion_end if trace.motion_end is not None else 0.0
-        self._rest_since = run.origin + end
+        self._rest_since = max(run.origin + end, rest_at if rest_at is not None else -math.inf)
         self._prev_trace = (run.origin, trace, run.direction)
         self.counts.runs += 1
         presses = run.presses_rel()
@@ -877,6 +973,8 @@ class PondWalkTracker:
             not_scored = flag_text(run.flags & _UNCLEAN_FLAGS)
         elif not walk_run.settled:
             not_scored = "缺少起步前或停稳后的画面"
+        elif "turn_unknown" in run.flags:
+            not_scored = "起步前朝向未知"
         else:
             measured = walk_run.measured_total(self.params)
             if measured is None:
@@ -887,7 +985,11 @@ class PondWalkTracker:
                 err_px = (measured - predicted) * px_per_tile
                 rel = relative_error(measured, predicted)
                 measured_px, predicted_px = measured * px_per_tile, predicted * px_per_tile
-                for key in (run.category, *(f"gait:{g}" for g in sorted(walk_run.gaits))):
+                straight = all(p.turn_deg is not None and p.turn_deg <= STRAIGHT_TURN_DEG for p in run.presses)
+                keys = [run.category]
+                if straight:
+                    keys += [f"gait:{g}" for g in sorted(walk_run.gaits)]
+                for key in keys:
                     self.session_errors.setdefault(key, ErrorStat()).add(err_px, relative=rel)
                     self.profile.stat(key).add(err_px, relative=rel)
         learned = clean and bool(walk_run.fit_increments())
@@ -933,6 +1035,8 @@ class PondWalkTracker:
                 presses=len(run.presses),
                 hold_s=hold_s,
                 short=short,
+                turn_deg=run.presses[0].turn_deg if run.presses else 0.0,
+                frames=len(run.increments),
                 start_s=start - self._t0,
                 measured_px=measured_px,
                 predicted_px=predicted_px,
@@ -981,7 +1085,7 @@ class PondWalkTracker:
             runs = int(self.profile.runs.get(gait, 0))
             coverage = min(1.0, runs / FULL_COVERAGE_RUNS)
             stat = self.profile.errors.get(f"gait:{gait}")
-            med = stat.recent_median_rel if stat is not None else None
+            med = stat.median_rel(last=CONFIDENCE_WINDOW) if stat is not None else None
             if med is None:
                 # Learned from, but never scored against a whole start-to-stop run yet.
                 quality = 0.4 if runs else 0.0
@@ -1040,6 +1144,8 @@ class PondWalkTracker:
     def _resolve_releases(self, rec: _FrameRec) -> None:
         if not rec.time_known or self._held:
             return
+        if self._run is not None and self._run.overrun_since is not None:
+            return  # Still gliding past the model's stop: the stop point is not reached yet.
         for tag, release in self._releases.items():
             if release.state != "armed" or rec.t < release.motion_end + SETTLE_MARGIN_S:
                 continue
@@ -1090,8 +1196,11 @@ class PondWalkTracker:
         if self.failed:
             return ["走路标定（实验性）本次因内部错误已停用，未保存。"]
         c = self.counts
+        alias = ""
+        if c.ambiguous or c.realigned:
+            alias = f"（其中地砖纹理重复、按预测取整格 {c.ambiguous} 次，按画面纠正整格 {c.realigned} 次）"
         lines = [
-            f"走路标定（实验性）本次：处理 {c.frames} 帧，地面位移测出 {c.measured} 次、未测出 {c.unmeasured} 次；"
+            f"走路标定（实验性）本次：处理 {c.frames} 帧，地面位移测出 {c.measured} 次{alias}、未测出 {c.unmeasured} 次；"
             f"起停 {c.runs} 段，其中可学习 {c.learnable} 段，剔除异常 {c.outliers} 段，模型更新 {c.fits} 次。",
             f"步行：{describe_gait(self.params.walk, px_per_tile=self.px_per_tile)}。",
             f"奔跑：{describe_gait(self.params.sprint, px_per_tile=self.px_per_tile)}。",

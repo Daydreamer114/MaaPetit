@@ -1,15 +1,24 @@
 """Ground shift between two top-down frames, and white-line readings for the pond walk model (issue #768).
 
 The shift is measured on ground patches only: the HUD, the character (its sprite and outfit zone) and, when the
-segmenter gives one, the pond water (animated, fish shadows moving) are left out. Each patch of the earlier
-frame is searched for in the later one around the expected shift, which keeps the search window smaller than a
-tile so a repetitive ground texture cannot alias by a whole tile. A robust affine fit over the matched patches
-gives the shift under the character; its rotation part flags a camera turn the tracker did not hear about.
+segmenter gives one, the pond water (animated, fish shadows moving) are left out. A camera turn between the
+frames, when known, is undone first by rotating the earlier frame about the character.
+
+The ground is laid in tiles (100 x 75 px on screen), and the farm road and its white-line print repeat tile by
+tile: a shift and the same shift plus a whole tile can look alike. Patches are therefore searched for no farther
+than `ALIAS_SAFE_FRACTION` of a tile from a center (the expected shift, or a whole-view phase correlation that
+agrees with it), so a search window holds one candidate only. The candidate one tile over in every direction is
+then scored the same way: one that matches clearly better means the expected shift was a tile off and the ground
+says so; several that match about as well mean the ground repeats, and the one nearest the expected shift is
+taken only while that expectation is good to well under half a tile. A robust affine fit over the matched
+patches gives the shift under the character; its rotation part flags a camera turn the tracker did not hear of.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 import math
+import statistics
 
 import cv2
 import numpy as np
@@ -42,6 +51,23 @@ _MIN_TEXTURE = 4.0
 _MIN_SCORE = 0.62
 _MIN_MARGIN = 0.05
 _INLIER_PX = 6.0
+# Search no farther than this share of a tile (per axis) from a center: a window then holds at most one of the
+# shifts a tile-periodic ground cannot tell apart.
+ALIAS_SAFE_FRACTION = 0.42
+# Median patch score by which a candidate a whole tile away must beat (or trail) the one found to count as
+# better (or as just as good).
+ALIAS_MARGIN = 0.04
+# On repeating ground the expected shift picks the candidate only while its uncertainty is within this share of
+# half a tile.
+ALIAS_TRUST_FRACTION = 0.5
+_ALIAS_PATCHES = 8
+_ALIAS_RADIUS_WORK = 3
+# How far the camera may face off the tile rows (deg) for the whole-tile check, and how well a neighbour must
+# match to overrule the expected shift.
+_LATTICE_TILT_DEG = 15.0
+_REALIGN_MIN_SCORE = 0.85
+# A camera turn smaller than this (deg) is left to the affine fit instead of rotating the earlier frame.
+_MIN_DEROTATE_DEG = 0.2
 
 
 @dataclass(frozen=True)
@@ -50,13 +76,30 @@ class FramePrep:
 
     gray: npt.NDArray[np.float32]
     valid: npt.NDArray[np.bool_]
+    # Integral image of `valid` (a row and a column more): the usable share of any window at once.
+    valid_sum: npt.NDArray[np.int32] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "valid_sum", cv2.integral(self.valid.astype(np.uint8)))
+
+    def valid_share(self, x0: int, y0: int, x1: int, y1: int) -> float:
+        """The usable share of `valid[y0:y1, x0:x1]`, clipped to the frame (0 when nothing is left)."""
+        h, w = self.valid.shape
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        if x1 <= x0 or y1 <= y0:
+            return 0.0
+        s = self.valid_sum
+        total = int(s[y1, x1]) - int(s[y0, x1]) - int(s[y1, x0]) + int(s[y0, x0])
+        return total / float((x1 - x0) * (y1 - y0))
 
 
 @dataclass(frozen=True)
 class GroundShift:
     """How far the ground moved on screen from the earlier frame to the later one (1280x720 px).
 
-    `rotation_deg` is the camera turn the ground's swing implies (right positive).
+    `rotation_deg` is the camera turn the ground's swing implies (right positive), the known turn included.
+    `ambiguous`: the ground repeats, and a whole tile more or less matched about as well; the expected shift
+    chose. `realigned`: the ground clearly matched a whole tile away from the expected shift.
     """
 
     dx: float
@@ -65,6 +108,8 @@ class GroundShift:
     quality: float
     patches: int
     residual_px: float
+    ambiguous: bool = False
+    realigned: bool = False
 
 
 def _box(mask: npt.NDArray[np.bool_], box: tuple[int, int, int, int], value: bool) -> None:
@@ -96,6 +141,26 @@ def prepare_frame(frame: Frame | None, water_mask: Frame | None = None) -> Frame
         wm = cv2.dilate(wm, np.ones((5, 5), np.uint8))
         valid &= wm == 0
     return FramePrep(small, valid)
+
+
+def _rotated(prep: FramePrep, rotation_deg: float, tile_px: tuple[float, float]) -> FramePrep:
+    """`prep` as the camera would see it after turning right by `rotation_deg` (about the character)."""
+    phi = math.radians(rotation_deg)
+    k = float(tile_px[0]) / float(tile_px[1])
+    c, s = math.cos(phi), math.sin(phi)
+    # Screen offsets from the character map as `X' = X cos + k Y sin`, `Y' = -X sin / k + Y cos`: the ground
+    # turns on the tiles' own scale (one tile is `k` times wider than tall on screen).
+    a11, a12, a21, a22 = c, k * s, -s / k, c
+    cx, cy = PLAYER_TILE_CENTER_XY[0] / _SCALE, PLAYER_TILE_CENTER_XY[1] / _SCALE
+    m = np.array(
+        [[a11, a12, cx - a11 * cx - a12 * cy], [a21, a22, cy - a21 * cx - a22 * cy]],
+        dtype=np.float64,
+    )
+    gray = cv2.warpAffine(prep.gray, m, (WORK_W, WORK_H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    valid = cv2.warpAffine(
+        prep.valid.astype(np.uint8), m, (WORK_W, WORK_H), flags=cv2.INTER_NEAREST, borderValue=(0,)
+    )
+    return FramePrep(np.asarray(gray, dtype=np.float32), np.asarray(valid, dtype=np.uint8) > 0)
 
 
 def _coarse_shift(prev: FramePrep, cur: FramePrep) -> tuple[float, float, float]:
@@ -135,47 +200,76 @@ def _subpixel(res: npt.NDArray[np.float32], x: int, y: int) -> tuple[float, floa
     return (x + ox, y + oy)
 
 
-def _match_patches(
-    prev: FramePrep,
-    cur: FramePrep,
-    center: tuple[float, float],
-    radius_px: float,
-) -> list[tuple[float, float, float, float, float]]:
-    """`(cx, cy, u, v, score)` per matched patch, screen px; `(u, v)` is the patch's shift."""
-    r = max(3, int(math.ceil(radius_px / _SCALE)))
-    cdx, cdy = center[0] / _SCALE, center[1] / _SCALE
+def _select_patches(prev: FramePrep, limit: int = _MAX_PATCHES) -> list[tuple[int, int]]:
+    """Top-left corners (work px) of the best-textured, fully usable ground patches, most textured first."""
     candidates: list[tuple[float, int, int]] = []
     for gy in _GRID_Y:
         for gx in _GRID_X:
             x0, y0 = gx - PATCH_W // 2, gy - PATCH_H // 2
             if x0 < 0 or y0 < 0 or x0 + PATCH_W > WORK_W or y0 + PATCH_H > WORK_H:
                 continue
-            if float(prev.valid[y0 : y0 + PATCH_H, x0 : x0 + PATCH_W].mean()) < 0.92:
+            if prev.valid_share(x0, y0, x0 + PATCH_W, y0 + PATCH_H) < 0.92:
                 continue
-            patch = prev.gray[y0 : y0 + PATCH_H, x0 : x0 + PATCH_W]
-            texture = float(patch.std())
+            texture = float(prev.gray[y0 : y0 + PATCH_H, x0 : x0 + PATCH_W].std())
             if texture < _MIN_TEXTURE:
                 continue
             candidates.append((texture, x0, y0))
     candidates.sort(reverse=True)
+    return [(x0, y0) for _, x0, y0 in candidates[:limit]]
+
+
+def _window(
+    cur: FramePrep, x0: int, y0: int, center: tuple[float, float], rx: int, ry: int
+) -> tuple[int, int, int, int] | None:
+    """The search window in `cur` (work px) for the patch at `(x0, y0)` around a screen-px shift."""
+    sx0 = int(math.floor(x0 + center[0] / _SCALE)) - rx
+    sy0 = int(math.floor(y0 + center[1] / _SCALE)) - ry
+    cx0, cy0 = max(0, sx0), max(0, sy0)
+    cx1, cy1 = min(WORK_W, sx0 + PATCH_W + 2 * rx + 1), min(WORK_H, sy0 + PATCH_H + 2 * ry + 1)
+    if cx1 - cx0 < PATCH_W + 2 or cy1 - cy0 < PATCH_H + 2:
+        return None
+    return (cx0, cy0, cx1, cy1)
+
+
+def _usable_window(
+    cur: FramePrep, x0: int, y0: int, center: tuple[float, float], rx: int, ry: int
+) -> tuple[int, int, int, int] | None:
+    """`_window`, when mostly usable ground."""
+    win = _window(cur, x0, y0, center, rx, ry)
+    if win is None or cur.valid_share(*win) < 0.75:
+        return None
+    return win
+
+
+def _landing_ok(cur: FramePrep, tx: float, ty: float) -> bool:
+    ix, iy = int(round(tx)), int(round(ty))
+    return cur.valid_share(ix, iy, ix + PATCH_W, iy + PATCH_H) >= 0.75
+
+
+def _match_patches(
+    prev: FramePrep,
+    cur: FramePrep,
+    patches: Sequence[tuple[int, int]],
+    center: tuple[float, float],
+    radius_px: tuple[float, float],
+) -> list[tuple[float, float, float, float, float]]:
+    """`(cx, cy, u, v, score)` per matched patch, screen px; `(u, v)` is the patch's shift."""
+    rx = max(3, int(math.ceil(radius_px[0] / _SCALE)))
+    ry = max(3, int(math.ceil(radius_px[1] / _SCALE)))
     out: list[tuple[float, float, float, float, float]] = []
-    for _, x0, y0 in candidates[:_MAX_PATCHES]:
-        sx0 = int(math.floor(x0 + cdx)) - r
-        sy0 = int(math.floor(y0 + cdy)) - r
-        sx1 = sx0 + PATCH_W + 2 * r + 1
-        sy1 = sy0 + PATCH_H + 2 * r + 1
-        cx0, cy0 = max(0, sx0), max(0, sy0)
-        cx1, cy1 = min(WORK_W, sx1), min(WORK_H, sy1)
-        if cx1 - cx0 < PATCH_W + 4 or cy1 - cy0 < PATCH_H + 4:
+    for x0, y0 in patches:
+        win = _window(cur, x0, y0, center, rx, ry)
+        if win is None:
             continue
-        window = cur.gray[cy0:cy1, cx0:cx1]
+        cx0, cy0, cx1, cy1 = win
         patch = prev.gray[y0 : y0 + PATCH_H, x0 : x0 + PATCH_W]
-        res = np.asarray(cv2.matchTemplate(window, patch, cv2.TM_CCOEFF_NORMED), dtype=np.float32)
+        res = np.asarray(cv2.matchTemplate(cur.gray[cy0:cy1, cx0:cx1], patch, cv2.TM_CCOEFF_NORMED), dtype=np.float32)
         _, best, _, loc = cv2.minMaxLoc(res)
         if not math.isfinite(best) or best < _MIN_SCORE:
             continue
         bx, by = int(loc[0]), int(loc[1])
-        # A second peak almost as good (repetitive texture, a featureless strip) makes the match ambiguous.
+        # A second peak almost as good (a featureless strip, a texture repeating inside the window) makes the
+        # match ambiguous.
         suppressed = res.copy()
         suppressed[max(0, by - 4) : by + 5, max(0, bx - 4) : bx + 5] = -1.0
         second = float(suppressed.max()) if suppressed.size else -1.0
@@ -183,13 +277,61 @@ def _match_patches(
             continue
         mx, my = _subpixel(res, bx, by)
         tx, ty = cx0 + mx, cy0 + my
-        ix, iy = int(round(tx)), int(round(ty))
-        landing = cur.valid[max(0, iy) : iy + PATCH_H, max(0, ix) : ix + PATCH_W]
-        if landing.size == 0 or float(landing.mean()) < 0.75:
+        if not _landing_ok(cur, tx, ty):
             continue
         u, v = (tx - x0) * _SCALE, (ty - y0) * _SCALE
         out.append(((x0 + PATCH_W / 2.0) * _SCALE, (y0 + PATCH_H / 2.0) * _SCALE, u, v, float(best)))
     return out
+
+
+def _peak_value(res: npt.NDArray[np.float32], x: int, y: int) -> float:
+    """The score at the sub-pixel peak near `(x, y)`: one tile of shift is a fractional number of work px, so
+    candidates a tile apart land on different pixel phases and must be compared at their true peaks."""
+    c = float(res[y, x])
+    h, w = res.shape
+    gain = 0.0
+    for m1, p1 in (
+        (float(res[y, x - 1]), float(res[y, x + 1])) if 0 < x < w - 1 else (c, c),
+        (float(res[y - 1, x]), float(res[y + 1, x])) if 0 < y < h - 1 else (c, c),
+    ):
+        curv = m1 + p1 - 2.0 * c
+        if curv < -1e-6:
+            slope = 0.5 * (p1 - m1)
+            gain += min(0.1, slope * slope / (-2.0 * curv))
+    return min(1.0, c + gain)
+
+
+def _score_at(
+    prev: FramePrep,
+    cur: FramePrep,
+    patches: Sequence[tuple[int, int]],
+    shift: tuple[float, float],
+    radius_work: tuple[int, int] = (_ALIAS_RADIUS_WORK, _ALIAS_RADIUS_WORK),
+) -> tuple[float, tuple[float, float]] | None:
+    """Median best patch score near `shift` (within `radius_work`) and where the patches matched best (median
+    shift, screen px); `None` when too few patches land in view."""
+    rx, ry = radius_work
+    scores: list[float] = []
+    us: list[float] = []
+    vs: list[float] = []
+    for x0, y0 in patches:
+        win = _usable_window(cur, x0, y0, shift, rx, ry)
+        if win is None:
+            continue
+        cx0, cy0, cx1, cy1 = win
+        patch = prev.gray[y0 : y0 + PATCH_H, x0 : x0 + PATCH_W]
+        res = np.asarray(cv2.matchTemplate(cur.gray[cy0:cy1, cx0:cx1], patch, cv2.TM_CCOEFF_NORMED), dtype=np.float32)
+        _, best, _, loc = cv2.minMaxLoc(res)
+        if not math.isfinite(best):
+            continue
+        bx, by = int(loc[0]), int(loc[1])
+        scores.append(_peak_value(res, bx, by))
+        mx, my = _subpixel(res, bx, by)
+        us.append((cx0 + mx - x0) * _SCALE)
+        vs.append((cy0 + my - y0) * _SCALE)
+    if len(scores) < 3:
+        return None
+    return (float(statistics.median(scores)), (float(statistics.median(us)), float(statistics.median(vs))))
 
 
 def _robust_affine(
@@ -219,23 +361,13 @@ def _robust_affine(
     return (np.concatenate([coef_u, coef_v]), inliers, rms)
 
 
-def measure_ground_shift(
-    prev: FramePrep,
-    cur: FramePrep,
+def _fit_shift(
+    pts: list[tuple[float, float, float, float, float]],
     *,
-    predicted: tuple[float, float] = (0.0, 0.0),
-    search_px: float = 60.0,
-    tile_px: tuple[float, float] = (100.0, 75.0),
-    min_patches: int = 3,
+    tile_px: tuple[float, float],
+    min_patches: int,
 ) -> GroundShift | None:
-    """Ground shift from `prev` to `cur`, searched within `search_px` of `predicted`; `None` when unclear."""
-    radius = max(12.0, min(110.0, float(search_px)))
-    center = (float(predicted[0]), float(predicted[1]))
-    if radius > _REFINE_RADIUS_PX:
-        cdx, cdy, response = _coarse_shift(prev, cur)
-        if response >= 0.06 and math.hypot(cdx - center[0], cdy - center[1]) <= radius + 20.0:
-            center, radius = (cdx, cdy), _REFINE_RADIUS_PX
-    pts = _match_patches(prev, cur, center, radius)
+    """The shift under the character from matched patches (rotation relative to the frames compared)."""
     if len(pts) < max(2, min_patches):
         return None
     origin = (float(PLAYER_TILE_CENTER_XY[0]), float(PLAYER_TILE_CENTER_XY[1]))
@@ -269,6 +401,154 @@ def measure_ground_shift(
     return GroundShift(mu, mv, 0.0, quality, len(pts), spread)
 
 
+def _alias_patches(
+    cur: FramePrep,
+    pool: Sequence[tuple[int, int]],
+    places: dict[tuple[int, int], tuple[tuple[float, float], tuple[int, int]]],
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """The patches of `pool` to score every place with, and the places scored: the same patches for all of
+    them, as scores of different patches do not compare. Places too near the frame's edge for enough patches
+    (a neighbour a tile beyond a long shift) are left out, fewest landing first."""
+    lands = {
+        key: {p for p in pool if _usable_window(cur, p[0], p[1], shift, rad[0], rad[1]) is not None}
+        for key, (shift, rad) in places.items()
+    }
+    keys = list(places)
+    while True:
+        common = [p for p in pool if all(p in lands[key] for key in keys)]
+        if len(common) >= _ALIAS_PATCHES or len(keys) <= 1:
+            return (common[:_ALIAS_PATCHES], keys)
+        drop = min((key for key in keys if key != (0, 0)), key=lambda key: len(lands[key]))
+        if len(common) >= 3 and len(lands[drop]) >= _ALIAS_PATCHES:
+            # Every place left has patches enough of its own: score with the fewer common ones.
+            return (common, keys)
+        keys.remove(drop)
+
+
+def _alias_choice(
+    prev: FramePrep,
+    cur: FramePrep,
+    pool: Sequence[tuple[int, int]],
+    found: tuple[float, float],
+    predicted: tuple[float, float],
+    tile_px: tuple[float, float],
+) -> tuple[tuple[float, float] | None, bool, bool]:
+    """Which whole-tile neighbour of `found` the ground is: `(where it matched, ambiguous, realigned)`, the
+    first `None` when it is `found` itself.
+
+    The camera need not face along the tile rows: up to `_LATTICE_TILT_DEG` off, a tile over lies a little
+    across as well, so a neighbour is looked for that much around its nominal place.
+    """
+    sx, sy = tile_px
+    k = sx / sy
+    tilt = math.sin(math.radians(_LATTICE_TILT_DEG))
+    places: dict[tuple[int, int], tuple[tuple[float, float], tuple[int, int]]] = {}
+    for i in (-1, 0, 1):
+        for j in (-1, 0, 1):
+            radius = (
+                _ALIAS_RADIUS_WORK + int(math.ceil(abs(j) * sy * k * tilt / _SCALE)),
+                _ALIAS_RADIUS_WORK + int(math.ceil(abs(i) * sx * tilt / k / _SCALE)),
+            )
+            places[(i, j)] = ((found[0] + i * sx, found[1] + j * sy), radius)
+    patches, keys = _alias_patches(cur, pool, places)
+    if len(patches) < 3:
+        return (None, False, False)
+    found_at: dict[tuple[int, int], tuple[float, tuple[float, float]]] = {}
+    for key in keys:
+        shift, radius = places[key]
+        scored = _score_at(prev, cur, patches, shift, radius)
+        if scored is not None:
+            found_at[key] = scored
+    if (0, 0) not in found_at:
+        return (None, False, False)
+    base = found_at[(0, 0)][0]
+    chosen = (0, 0)
+    best = max(found_at, key=lambda key: found_at[key][0])
+    realigned = best != (0, 0) and found_at[best][0] >= max(base + ALIAS_MARGIN, _REALIGN_MIN_SCORE)
+    if realigned:
+        chosen = best
+    top_score = found_at[chosen][0]
+    ties = [key for key in found_at if key != chosen and found_at[key][0] >= top_score - ALIAS_MARGIN]
+    if not ties:
+        return (None if chosen == (0, 0) else found_at[chosen][1], False, realigned)
+    # The ground repeats: of the candidates that match about as well, the one nearest the expected shift.
+    def _miss(key: tuple[int, int]) -> float:
+        at = found if key == (0, 0) else found_at[key][1]
+        return math.hypot(at[0] - predicted[0], at[1] - predicted[1])
+
+    pick = min([chosen, *ties], key=_miss)
+    return (None if pick == (0, 0) else found_at[pick][1], True, False)
+
+
+def measure_ground_shift(
+    prev: FramePrep,
+    cur: FramePrep,
+    *,
+    predicted: tuple[float, float] = (0.0, 0.0),
+    search_px: float = 60.0,
+    tile_px: tuple[float, float] = (100.0, 75.0),
+    min_patches: int = 3,
+    rotation_deg: float = 0.0,
+    prediction_sigma_px: float | None = None,
+) -> GroundShift | None:
+    """Ground shift from `prev` to `cur` near `predicted`; `None` when unclear.
+
+    `search_px`: how far from `predicted` the whole-view correlation may place the shift. `rotation_deg`: the
+    known camera turn between the frames (right positive). `prediction_sigma_px`: how good `predicted` is; on
+    repeating ground a shift is only taken from it while this is well under half a tile.
+    """
+    sx, sy = float(tile_px[0]), float(tile_px[1])
+    if sx <= 0.0 or sy <= 0.0:
+        return None
+    turn = float(rotation_deg) if math.isfinite(rotation_deg) else 0.0
+    src = _rotated(prev, turn, (sx, sy)) if abs(turn) >= _MIN_DEROTATE_DEG else prev
+    # Every usable patch, best textured first: the first `_MAX_PATCHES` measure, any may judge whole tiles.
+    pool = _select_patches(src, limit=len(_GRID_X) * len(_GRID_Y))
+    patches = pool[:_MAX_PATCHES]
+    if len(patches) < max(2, min_patches):
+        return None
+    pred = (float(predicted[0]), float(predicted[1]))
+    radius = max(12.0, min(110.0, float(search_px)))
+    safe = (min(radius, ALIAS_SAFE_FRACTION * sx), min(radius, ALIAS_SAFE_FRACTION * sy))
+    centers: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    if radius > _REFINE_RADIUS_PX:
+        cdx, cdy, response = _coarse_shift(src, cur)
+        if response >= 0.06 and math.hypot(cdx - pred[0], cdy - pred[1]) <= radius + 20.0:
+            centers.append(((cdx, cdy), (_REFINE_RADIUS_PX, _REFINE_RADIUS_PX)))
+    centers.append((pred, safe))
+    shift: GroundShift | None = None
+    for center, rad in centers:
+        shift = _fit_shift(_match_patches(src, cur, patches, center, rad), tile_px=(sx, sy), min_patches=min_patches)
+        if shift is not None:
+            break
+    if shift is None:
+        return None
+    other, ambiguous, realigned = _alias_choice(src, cur, pool, (shift.dx, shift.dy), pred, (sx, sy))
+    if ambiguous and prediction_sigma_px is not None:
+        if float(prediction_sigma_px) > ALIAS_TRUST_FRACTION * 0.5 * min(sx, sy):
+            return None
+    if other is not None:
+        center = other
+        moved = _fit_shift(
+            _match_patches(src, cur, patches, center, (_REFINE_RADIUS_PX, _REFINE_RADIUS_PX)),
+            tile_px=(sx, sy),
+            min_patches=min_patches,
+        )
+        if moved is None:
+            return None
+        shift = moved
+    return GroundShift(
+        shift.dx,
+        shift.dy,
+        shift.rotation_deg + (turn if src is not prev else 0.0),
+        shift.quality,
+        shift.patches,
+        shift.residual_px,
+        ambiguous,
+        realigned,
+    )
+
+
 def signed_line_offset_px(plan: LineContour2DPlan) -> float | None:
     """The character's offset from the white line across the screen (+: it stands right of the line).
 
@@ -296,6 +576,9 @@ def corner_ahead_px(plan: LineContour2DPlan) -> float | None:
 
 
 __all__ = [
+    "ALIAS_MARGIN",
+    "ALIAS_SAFE_FRACTION",
+    "ALIAS_TRUST_FRACTION",
     "PATCH_H",
     "PATCH_W",
     "FramePrep",

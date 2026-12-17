@@ -200,6 +200,9 @@ MAX_CHAINED_SCHOOL_CATCHES: int = 5
 MAX_MISSING_LINE_TICKS: int = 12
 MAX_TURNAROUND_STREAK: int = 2
 DEAD_END_CONFIRM_TICKS: int = 3
+# Walk model on (#768): frames more before fishing while the last one still shows the character gliding past the
+# model's stop (about 0.06 s each).
+WALK_SETTLE_EXTRA_FRAMES: int = 2
 # Near a bend or the end of the line, walk in pulses and let go of `W` before the next capture: holding it
 # through 0.1-0.3 s of capture + segmentation + fish detection carried the character ~1 tile past corners
 # (onto the pond side, or round the wrong way at the next corner, issue #619).
@@ -2517,14 +2520,21 @@ def _guard_patrol_frame(
 
 def _settle_walk_tracker(runtime: Runtime, walk_tracker: PondWalkTracker | None) -> None:
     """Walk model on (#768): let the last start-to-stop run end on a frame before the character moves again or
-    fishing starts (which the model cannot follow), so the run and a release noted for it are measured."""
+    fishing starts (which the model cannot follow), so the run and a release noted for it are measured. A frame
+    that still shows it going past the model's stop gets up to `WALK_SETTLE_EXTRA_FRAMES` more."""
     if walk_tracker is None or runtime.stopped or not walk_tracker.run_open:
         return
     wait_s = walk_tracker.settle_wait_s()
     if wait_s > 0.0:
         runtime.sleep(wait_s)
-    if not runtime.stopped:
+    for extra in range(1 + WALK_SETTLE_EXTRA_FRAMES):
+        if extra:
+            runtime.sleep(walk_tracker.settle_wait_s())
+        if runtime.stopped:
+            return
         walk_tracker.observe_capture(runtime.capture())
+        if not walk_tracker.overrunning:
+            return
 
 
 def _start_walk_tracker(runtime: Runtime, patrol: _ContinuousLinePatrol) -> PondWalkTracker | None:

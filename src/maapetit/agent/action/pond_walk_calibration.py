@@ -1,10 +1,12 @@
 """Experimental pond walk calibration task (#768): calibrate, view or reset the walk model.
 
-`calibrate` walks the pond white line the way pond fishing patrols it, without fishing. On long straight
-stretches it stops for trials: `W` held for a set time from standing, first walking, then with sprint on, with
-frames taken through each start and stop. Everything it walks is learned from, and the result goes to the same
-profile pond fishing uses with its walk model option on. `view` writes the saved profiles to the log file;
-`reset` deletes them.
+`calibrate` walks the pond white line the way pond fishing patrols it, without fishing. Walking first: on long
+straight stretches it stops and holds `W` for a set time from standing, with frames taken through each start
+and stop. Then sprinting: the game only takes `Shift` while the character moves, so the patrol walks and
+sprints as usual, and once a frame shows sprint on a long straight, the trial keeps on a set time more and lets
+go, watching the glide from sprint speed to a stop. Everything it walks is learned from, and the result goes to
+the same profile pond fishing uses with its walk model option on. `view` writes the saved profiles to the log
+file; `reset` deletes them.
 
 The walk model is a tester's tool: its data (every run, the summary, the profiles) goes to the log file only
 (`runtime.log(..., detail=True)`), which the client exports. The run log keeps what the operator must act on:
@@ -22,6 +24,7 @@ from maapetit.agent.action.inland_lake_fishing import (
     DEAD_END_CONFIRM_TICKS,
     _ContinuousLinePatrol,
     _resolve_inland_segmenter,
+    _safe_is_sprinting,
 )
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
@@ -37,7 +40,7 @@ from maapetit.agent.navigation.line_contour import (
 )
 from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.pond_walk import Gait, PondWalkTracker
-from maapetit.agent.pond_walk.profile import clear_all_profiles, list_profile_paths, read_profile
+from maapetit.agent.pond_walk.profile import OUTDATED_NOTE, clear_all_profiles, list_profile_paths, read_profile
 from maapetit.agent.pond_walk.report import profile_report_lines
 from maapetit.agent.pond_walk.tracker import READY_CONFIDENCE
 from maapetit.agent.registration import agent_action
@@ -49,7 +52,8 @@ MIN_MAX_SECONDS = 45.0
 MAX_MAX_SECONDS = 600.0
 # Holds (s) tried from standing, each twice: short taps, the ramp up, and some cruise.
 WALK_TRIAL_HOLDS_S: tuple[float, ...] = (0.05, 0.1, 0.16, 0.24, 0.34, 0.48, 0.65)
-SPRINT_TRIAL_HOLDS_S: tuple[float, ...] = (0.1, 0.2, 0.32, 0.45)
+# How much longer (s) to keep sprinting once a frame shows sprint, before letting go, each twice.
+SPRINT_TRIAL_EXTRA_S: tuple[float, ...] = (0.0, 0.15, 0.3)
 TRIAL_REPEATS = 2
 # A trial needs the line to run straight ahead of the feet for its distance (by the model so far) with room.
 TRIAL_MAX_BEARING_DEG = 6.0
@@ -57,15 +61,23 @@ TRIAL_MAX_PREVIEW_DEG = 12.0
 TRIAL_MAX_LINE_DIST_PX = 40.0
 TRIAL_DISTANCE_MARGIN = 1.3
 TRIAL_DISTANCE_SLACK_PX = 40.0
+# A walk trial starts facing the camera's forward (no turn first): after a turn in place the patrol walks on
+# before the next trial.
+TRIAL_MAX_FACING_DEG = 3.0
 # Frames while holding and gliding: one about every `TRIAL_FRAME_GAP_S`; a capture takes up to about this long.
 TRIAL_FRAME_GAP_S = 0.05
 CAPTURE_ALLOWANCE_S = 0.04
 GLIDE_MAX_FRAMES = 16
 # Extra wait after the model says the character stands, so the reference frame of a trial is taken at rest
-# even while the model still under-estimates the glide.
+# even while the model still under-estimates the glide; then frames until the walk model sees it still.
 EXTRA_SETTLE_S = 0.15
-# Give up on sprint trials after this many `Shift` taps did not show sprint on the HUD.
+SETTLE_MAX_FRAMES = 8
+SETTLE_POLL_S = 0.03
+# Give up on sprint trials after more than this many patrol `Shift` taps without a frame showing sprint.
 MAX_SPRINT_TOGGLES = 4
+# Patrol steps before the next walk trial once a frame at rest still showed sprint (the patrol leaves sprint
+# while it walks: the game takes `Shift` only while the character moves).
+WALK_ON_TICKS = 3
 # Where the walk model's data is, for the run log.
 LOG_FILE_HINT = "可在「设置 → 调试 → 导出日志」打包查看。"
 
@@ -86,8 +98,9 @@ def _normalize_action(raw: object) -> CalibrationAction:
 
 
 def _trial_queue() -> list[_Trial]:
+    """Walk trials (`hold_s` from standing), then sprint trials (`hold_s` more once sprint shows)."""
     queue = [_Trial("walk", h) for _ in range(TRIAL_REPEATS) for h in WALK_TRIAL_HOLDS_S]
-    queue += [_Trial("sprint", h) for _ in range(TRIAL_REPEATS) for h in SPRINT_TRIAL_HOLDS_S]
+    queue += [_Trial("sprint", h) for _ in range(TRIAL_REPEATS) for h in SPRINT_TRIAL_EXTRA_S]
     return queue
 
 
@@ -107,14 +120,28 @@ def trial_fits(plan: LineContour2DPlan, distance_px: float) -> bool:
 
 
 def pick_trial(queue: list[_Trial], plan: LineContour2DPlan, tracker: PondWalkTracker) -> _Trial | None:
-    """The first queued trial of the current gait phase that fits the straight ahead."""
-    if not queue:
+    """The first queued walk trial that fits the straight ahead, while the character faces the camera's forward."""
+    if not queue or queue[0].gait != "walk":
         return None
-    gait = queue[0].gait
+    facing = tracker.facing_offset_deg
+    if facing is None or facing > TRIAL_MAX_FACING_DEG:
+        return None
     for trial in queue:
-        if trial.gait != gait:
+        if trial.gait != "walk":
             break
-        if trial_fits(plan, tracker.hold_distance_px(trial.gait, trial.hold_s)):
+        if trial_fits(plan, tracker.hold_distance_px("walk", trial.hold_s)):
+            return trial
+    return None
+
+
+def pick_sprint_trial(queue: list[_Trial], plan: LineContour2DPlan, tracker: PondWalkTracker) -> _Trial | None:
+    """The first queued sprint trial whose extra sprint and glide (by the model so far) fit the straight ahead."""
+    if not queue or queue[0].gait != "sprint":
+        return None
+    glide = tracker.stop_distance_px()
+    speed = tracker.cruise_speed_px_s("sprint")
+    for trial in queue:
+        if trial.gait == "sprint" and trial_fits(plan, glide + speed * trial.hold_s):
             return trial
     return None
 
@@ -125,17 +152,20 @@ def _view_profiles(runtime: Runtime) -> bool:
     if not paths:
         runtime.log("还没有走路标定档案：开启鱼塘自动钓鱼的「走路标定（实验性）」或运行本任务的标定后会生成。")
         return True
-    shown = broken = 0
+    shown = broken = outdated = 0
     for path in paths:
         profile, reason = read_profile(path)
         if profile is None:
             broken += 1
+            outdated += int(OUTDATED_NOTE in reason)
             runtime.log(f"{reason}：{path}", detail=True)
             continue
         shown += 1
         for line in profile_report_lines(profile, ready=READY_CONFIDENCE, path=path):
             runtime.log(line, detail=True)
     note = f"，另有 {broken} 份无法读取" if broken else ""
+    if outdated:
+        note += f"（其中 {outdated} 份是旧版标定，请重新运行走路标定）"
     runtime.log(f"已把 {shown} 份走路标定档案写入日志文件{note}；{LOG_FILE_HINT}")
     return True
 
@@ -158,52 +188,105 @@ def _capture_observe(runtime: Runtime, tracker: PondWalkTracker) -> Frame | None
     return frame
 
 
+def _shows_sprint(runtime: Runtime, frame: Frame) -> bool:
+    return _safe_is_sprinting(frame, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0))
+
+
+def _settled_frame(runtime: Runtime, tracker: PondWalkTracker) -> Frame | None:
+    """A frame with the character at rest: the open run waited out (the model's stop, or a glide seen going on
+    past it) and frames taken until the walk model closes it."""
+    if tracker.run_open:
+        runtime.sleep(tracker.settle_wait_s() + EXTRA_SETTLE_S)
+    frame: Frame | None = None
+    for _ in range(SETTLE_MAX_FRAMES):
+        frame = _capture_observe(runtime, tracker)
+        if frame is None or runtime.stopped or not tracker.run_open:
+            break
+        runtime.sleep(max(SETTLE_POLL_S, tracker.settle_wait_s()))
+    return frame
+
+
+def _hold_forward(runtime: Runtime, adapter: ForegroundInput, tracker: PondWalkTracker, seconds: float) -> None:
+    """Keep the held `W` down `seconds` more, taking a frame about every `TRIAL_FRAME_GAP_S`."""
+    deadline = time.perf_counter() + max(0.0, seconds)
+    while not runtime.stopped:
+        left = deadline - time.perf_counter()
+        if left <= 0.0:
+            break
+        if left > TRIAL_FRAME_GAP_S + CAPTURE_ALLOWANCE_S:
+            adapter.wait(TRIAL_FRAME_GAP_S, restore=False)
+            _capture_observe(runtime, tracker)
+        else:
+            adapter.wait(left, restore=False)
+
+
+def _watch_glide(runtime: Runtime, tracker: PondWalkTracker) -> Frame | None:
+    """Frames after letting go until the walk model sees the character stand still; the last one."""
+    frame: Frame | None = None
+    for _ in range(GLIDE_MAX_FRAMES):
+        if runtime.stopped:
+            break
+        wait_s = tracker.settle_wait_s()
+        runtime.sleep(min(TRIAL_FRAME_GAP_S, wait_s) if wait_s > 0.0 else 0.02)
+        frame = _capture_observe(runtime, tracker)
+        if not tracker.run_open:
+            break
+    return frame
+
+
 def run_trial(
     runtime: Runtime,
     adapter: ForegroundInput,
     patrol: _ContinuousLinePatrol,
     tracker: PondWalkTracker,
     trial: _Trial,
-) -> Literal["done", "sprint_toggled", "sprint_waiting", "no_frame"]:
-    """Stand, take a reference frame, hold `W` for the trial and watch the glide to a stop."""
+) -> Literal["done", "sprint_on", "not_settled", "no_frame"]:
+    """Walk trial: stand, take a reference frame, hold `W` for the trial and watch the glide to a stop."""
     patrol.stop_walk(adapter)
-    if tracker.run_open:
-        runtime.sleep(tracker.settle_wait_s() + EXTRA_SETTLE_S)
-    ref = _capture_observe(runtime, tracker)
+    ref = _settled_frame(runtime, tracker)
     if ref is None:
         return "no_frame"
-    want_sprint = trial.gait == "sprint"
-    if patrol.sync_sprint(runtime, adapter, ref, task_time.monotonic(), want=want_sprint):
-        # Toggled just now: the next reference frame shows whether it took.
-        return "sprint_toggled"
-    if patrol.currently_sprinting != want_sprint:
-        return "sprint_waiting"
+    if tracker.run_open:
+        # Still gliding by the frames: a press now would go on with that run, not start from standing.
+        return "not_settled"
+    if _shows_sprint(runtime, ref):
+        # Walk trials walk; the game ignores `Shift` standing, so the patrol leaves sprint as it walks on.
+        return "sprint_on"
     tracker.set_context("calibration")
     try:
-        deadline = time.perf_counter() + trial.hold_s
         patrol.start_walk(adapter)
-        while not runtime.stopped:
-            left = deadline - time.perf_counter()
-            if left <= 0.0:
-                break
-            if left > TRIAL_FRAME_GAP_S + CAPTURE_ALLOWANCE_S:
-                adapter.wait(TRIAL_FRAME_GAP_S, restore=False)
-                _capture_observe(runtime, tracker)
-            else:
-                adapter.wait(left, restore=False)
+        _hold_forward(runtime, adapter, tracker, trial.hold_s)
     finally:
         patrol.stop_walk(adapter)
         tracker.set_context(None)
     patrol.walk_seconds += trial.hold_s
-    for _ in range(GLIDE_MAX_FRAMES):
-        if runtime.stopped:
-            break
-        wait_s = tracker.settle_wait_s()
-        runtime.sleep(min(TRIAL_FRAME_GAP_S, wait_s) if wait_s > 0.0 else 0.02)
-        _capture_observe(runtime, tracker)
-        if not tracker.run_open:
-            break
+    _watch_glide(runtime, tracker)
     return "done"
+
+
+def run_sprint_trial(
+    runtime: Runtime,
+    adapter: ForegroundInput,
+    patrol: _ContinuousLinePatrol,
+    tracker: PondWalkTracker,
+    trial: _Trial,
+) -> None:
+    """Sprint trial, while the patrol sprints with `W` held: keep on `trial.hold_s` more, let go, watch the
+    glide to a stop. The run (from the patrol's start through the `Shift` tap) counts as a calibration run."""
+    tracker.set_run_category("calibration")
+    try:
+        _hold_forward(runtime, adapter, tracker, trial.hold_s)
+    finally:
+        patrol.stop_walk(adapter)
+    patrol.walk_seconds += trial.hold_s
+    last = _watch_glide(runtime, tracker)
+    # Standing now: the patrol walks a few straight steps before it taps `Shift` again (the game takes it only
+    # while the character moves), unless the frame at rest still shows sprint.
+    patrol.straight_ticks = 0
+    if last is not None:
+        sprinting = _shows_sprint(runtime, last)
+        patrol.currently_sprinting = sprinting
+        tracker.note_sprint_state(sprinting, frame=last)
 
 
 def run_pond_walk_calibration(
@@ -262,15 +345,20 @@ def run_pond_walk_calibration(
         queue = _trial_queue()
         walk_n = sum(1 for t in queue if t.gait == "walk")
         runtime.log(
-            f"走路标定开始：沿白线走，在长直道上停下试走 {walk_n} 次步行、{len(queue) - walk_n} 次奔跑，"
+            f"走路标定开始：沿白线走，在长直道上停下试走 {walk_n} 次步行，再在奔跑中松键 {len(queue) - walk_n} 次，"
             f"最长 {max_seconds:.0f} 秒；请勿操作键鼠。"
         )
         deadline = task_time.monotonic() + max_seconds
-        sprint_toggles = 0
+        # Patrol `Shift` taps to sprint since a frame last showed sprint.
+        sprint_taps = 0
         sprint_announced = False
+        walk_on_ticks = 0
         while not runtime.stopped and queue:
             if task_time.monotonic() >= deadline:
                 runtime.log(f"走路标定达到时长上限，还有 {len(queue)} 次试走未完成。")
+                break
+            if tracker.failed:
+                runtime.log(f"走路模型内部出错，走路标定提前结束；{LOG_FILE_HINT}")
                 break
             frame = runtime.capture()
             if frame is None:
@@ -281,29 +369,42 @@ def run_pond_walk_calibration(
             plan = _plan(frame, seg_res)
             tracker.observe(frame, plan=plan, seg=seg_res, walking=patrol.walking, cam_px_per_deg=patrol.cam_px_per_deg)
             phase = queue[0].gait
-            if phase == "sprint" and not sprint_announced:
-                sprint_announced = True
-                runtime.log("步行试走完成，开始奔跑试走。", detail=True)
-            trial = pick_trial(queue, plan, tracker)
-            if trial is not None:
-                result = run_trial(runtime, adapter, patrol, tracker, trial)
-                if result == "done":
-                    queue.remove(trial)
-                    if trial.gait == "sprint":
-                        sprint_toggles = 0
-                    runtime.log(
-                        f"试走（{'奔跑' if trial.gait == 'sprint' else '步行'}按住 {trial.hold_s * 1000:.0f}ms）完成，"
-                        f"还剩 {len(queue)} 次。",
-                        detail=True,
-                    )
-                elif result == "sprint_toggled" and trial.gait == "sprint":
-                    sprint_toggles += 1
-                    if sprint_toggles > MAX_SPRINT_TOGGLES:
-                        runtime.log("多次按 Shift 都没有进入奔跑，跳过奔跑试走。")
-                        queue = [t for t in queue if t.gait != "sprint"]
-                elif result == "no_frame":
-                    break
-                continue
+            if phase == "sprint":
+                if not sprint_announced:
+                    sprint_announced = True
+                    runtime.log("步行试走完成，开始奔跑试走：沿线奔跑，在长直道上松键。", detail=True)
+                if _shows_sprint(runtime, frame):
+                    sprint_taps = 0
+                    sprint_trial = pick_sprint_trial(queue, plan, tracker) if patrol.walking else None
+                    if sprint_trial is not None:
+                        # The HUD shows sprint: let the patrol and the walk model read it (no `Shift` tap).
+                        patrol.sync_sprint(runtime, adapter, frame, task_time.monotonic(), want=True)
+                        run_sprint_trial(runtime, adapter, patrol, tracker, sprint_trial)
+                        queue.remove(sprint_trial)
+                        runtime.log(
+                            f"试走（奔跑中再跑 {sprint_trial.hold_s * 1000:.0f}ms 后松键）完成，还剩 {len(queue)} 次。",
+                            detail=True,
+                        )
+                        continue
+            else:
+                trial = None
+                if walk_on_ticks > 0:
+                    walk_on_ticks -= 1
+                elif not _shows_sprint(runtime, frame):
+                    trial = pick_trial(queue, plan, tracker)
+                if trial is not None:
+                    result = run_trial(runtime, adapter, patrol, tracker, trial)
+                    if result == "no_frame":
+                        break
+                    if result == "done":
+                        queue.remove(trial)
+                        runtime.log(
+                            f"试走（步行按住 {trial.hold_s * 1000:.0f}ms）完成，还剩 {len(queue)} 次。", detail=True
+                        )
+                    elif result == "sprint_on":
+                        walk_on_ticks = WALK_ON_TICKS
+                    continue
+            toggled_at, stopped_at = patrol.last_sprint_toggle_at, patrol.last_sprint_stop_at
             status, _ = patrol.step(
                 runtime,
                 adapter,
@@ -316,6 +417,12 @@ def run_pond_walk_calibration(
                 enable_sprint=phase == "sprint",
             )
             tracker.note_step(status)
+            if phase == "sprint" and patrol.last_sprint_toggle_at != toggled_at and patrol.last_sprint_stop_at == stopped_at:
+                # The patrol tapped `Shift` to sprint while walking; the next frames show whether it took.
+                sprint_taps += 1
+                if sprint_taps > MAX_SPRINT_TOGGLES:
+                    runtime.log("多次按 Shift 都没有进入奔跑，跳过奔跑试走。")
+                    queue = [t for t in queue if t.gait != "sprint"]
             if status == "line_lost":
                 runtime.log("看不到脚下的白线，走路标定提前结束。")
                 break

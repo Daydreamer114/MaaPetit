@@ -20,7 +20,11 @@ from maapetit.agent.pond_walk.model import GAITS, Gait, MotionParams
 from maapetit.paths import app_root
 
 PROFILE_VERSION = 1
-MODEL_TAG = "pond_walk_kinematics_v1"
+# v2: ground shifts no longer alias by a whole tile on repeating ground; profiles learned before are not reused.
+MODEL_TAG = "pond_walk_kinematics_v2"
+_OUTDATED_MODEL_TAGS = frozenset({"pond_walk_kinematics_v1"})
+# Why a profile learned by an older model is not used: what the tester must do about it.
+OUTDATED_NOTE = "旧版标定的档案，地面位移量错过整格，请重新运行走路标定"
 PITCH_TOP_DOWN = "top_down_limit"
 # Corners sit on tile centers, so the legs between them are whole tiles long. The ratio of the measured to the
 # nearest whole length is the tile size on screen relative to the nominal one; a change this large means the
@@ -167,7 +171,12 @@ class ErrorStat:
 
     @property
     def recent_median_rel(self) -> float | None:
-        return statistics.median(self.recent_rel) if self.recent_rel else None
+        return self.median_rel()
+
+    def median_rel(self, *, last: int | None = None) -> float | None:
+        """Median relative error of the recent window, or of its `last` entries."""
+        values = self.recent_rel if last is None else self.recent_rel[-max(1, int(last)) :]
+        return statistics.median(values) if values else None
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -253,6 +262,8 @@ class PondWalkProfile:
         """Parse a saved profile; `(None, reason)` when it is not a valid profile of this version."""
         if not isinstance(data, Mapping):
             return (None, "档案格式无效")
+        if data.get("version") == PROFILE_VERSION and data.get("model") in _OUTDATED_MODEL_TAGS:
+            return (None, OUTDATED_NOTE)
         if data.get("version") != PROFILE_VERSION or data.get("model") != MODEL_TAG:
             return (None, "档案版本不同")
         view = ViewSignature.from_json(data.get("view"))
@@ -399,6 +410,7 @@ __all__ = [
     "CATEGORY_LABELS",
     "LATTICE_SCALE_TOLERANCE",
     "MODEL_TAG",
+    "OUTDATED_NOTE",
     "PITCH_TOP_DOWN",
     "PROFILE_VERSION",
     "ErrorStat",

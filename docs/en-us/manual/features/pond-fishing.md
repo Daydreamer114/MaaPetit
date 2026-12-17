@@ -171,34 +171,38 @@ Pond Auto-Fishing relies primarily on local AI semantic segmentation for water a
 
 **Walk Model (Experimental)** is off by default. When on, every time the pond patrol starts from standing and stops again, it measures how far the character actually went from how the ground moved between frames, compares that with the current walk model, and keeps refining the start delay, acceleration, cruise speed and glide after release for walking and sprinting. Patrolling along the line, short steps up to a corner, the walk to the shore, the walk back to the line and the stop before a cast all feed the learning; an occasional run blocked by the shore air-wall or measured badly is left out so it cannot skew the model.
 
+Floor tiles repeat every tile, so ground that moved exactly one tile looks the same as ground that did not move. The measurement only looks near the shift the model expects and compares the places a whole tile apart: where the ground has marks of its own, the picture decides; where it cannot tell, the expected tile counts; and when the expectation itself is too unsure, the frame pair is not counted, so a walk of more than a tile is never recorded as a small step. When frames after a release show the character gliding further than the model expects, the run is closed only once the frames show it standing still.
+
 It only observes and does not change patrolling, corners or casting. It is a tool for testers tuning the model, so the run log panel shows nothing extra. Its data goes only to the log file (`debug/messages/` in the data directory); get it with **Settings → Debug → Export Logs**. While running, it records:
 
 - One line per start-to-stop run:
   - the source (patrol along the line, corner correction, shore approach, walk back to the line, stop before a cast, calibration trial);
   - walking or sprinting;
   - how long and how many times the key was held, marked as a short press when released before reaching cruise speed;
+  - how far the character turned before setting off (from 10°), or that its facing was unknown;
+  - how many ground shifts were measured;
   - the start time;
-  - the measured and predicted displacement and the error;
-  - whether it was learned from, and if not, why (for example blocked, direction changed midway, or fishing or another outside action).
+  - the measured and predicted displacement and the error, or why it is not scored (for example blocked, direction changed midway, fishing or another outside action, or the facing before the start unknown);
+  - whether it was learned from.
 - One line per release stop (for the early braking that comes later): the predicted glide, the measured glide and the error, or why it could not be measured.
 - One line per model update.
 
 When the task ends, it adds a summary:
 
-- Frames processed, start-to-stop runs, runs learned and outliers left out.
+- Frames processed, ground shifts measured and not measured (noting how many on repeating tiles took the expected tile and how many the picture moved by a whole tile), start-to-stop runs, runs learned and outliers left out.
 - Cruise speed, start delay, acceleration and glide distance for walking and sprinting.
-- Confidence (0 to 1; below 0.5 counts as not usable).
+- Confidence (0 to 1; below 0.5 counts as not usable), from the median relative error of the latest 15 straight start-to-stop runs (turning no more than 20° on setting off).
 - Start-to-stop displacement errors (measured minus predicted) by source, and release stop errors.
 - The position estimate: tiles walked along the line, current tile and heading, uncertainty along the line, corners passed and returns to a known corner.
 - The view: game resolution, tile size on screen and the measured tile spacing ratio.
 
-The result is saved as a walk calibration profile, one per game resolution, under `config/pond_walk/` in the data directory, and learning continues from it next time. The profile records the view it was learned in (resolution, camera pitched fully top-down, tile size on screen); if the camera pitch, aspect ratio or tile size differs, the old profile is not reused and a new one is built for the new view when the run ends.
+The result is saved as a walk calibration profile, one per game resolution, under `config/pond_walk/` in the data directory, and learning continues from it next time. The profile records the view it was learned in (resolution, camera pitched fully top-down, tile size on screen); if the camera pitch, aspect ratio or tile size differs, the old profile is not reused and a new one is built for the new view when the run ends. Profiles from the older calibration (whose ground shifts could be off by a whole tile) are not reused; **View Profiles** points them out, and calibration has to be run again.
 
 To calibrate on its own first, add **Walk Calibration (Pond)** under **Add Task → Experimental Tasks** and pick its **Action**:
 
 | Action | Description |
 | --- | --- |
-| `Calibrate` | Run it standing on the pond white line with the fishing rod out. It patrols the line and stops for test walks (walking first, then sprinting) on straight stretches where at least 3 tiles ahead are visible, for at most about 2.5 minutes; do not use the keyboard or mouse meanwhile. It then saves the profile and writes each trial's record and the same summary as above to the log file; the run log only shows the start, why it stopped early, and where the data is. |
+| `Calibrate` | Run it standing on the pond white line with the fishing rod out. It patrols the line: first it stops on straight stretches where at least 3 tiles ahead are visible and holds W from standing for test walks; then, as the patrol does, it presses Shift while walking, and once the picture shows sprinting it lets go on a straight to measure the sprint glide. Pressing Shift while standing does not start a sprint in the game, so it only presses it while walking, and skips the sprint trials if 5 presses in a row do not start one. It takes at most about 2.5 minutes; do not use the keyboard or mouse meanwhile. It then saves the profile and writes each trial's record and the same summary as above to the log file; the run log only shows the start, why it stopped early, and where the data is. |
 | `View Profiles` | Writes the saved profiles (model parameters, confidence, error statistics and view) to the log file; the run log only says how many were written. |
 | `Reset Profiles` | Deletes all walk calibration profiles so learning starts again from the defaults. |
 

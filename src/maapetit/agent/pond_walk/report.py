@@ -16,6 +16,8 @@ RELEASE_LABELS: dict[str, str] = {
     "brake_corner": "拐点刹车",
 }
 GAIT_LABELS: dict[str, str] = {"walk": "步行", "sprint": "奔跑"}
+# A first press turning the character at least this far (deg) is noted in its run line.
+TURN_NOTE_DEG = 10.0
 # Why a start-to-stop run was not scored or learned from (`_Run.flags` in the tracker).
 FLAG_LABELS: dict[str, str] = {
     "timeline": "按键时间线不完整",
@@ -36,18 +38,30 @@ def run_line(
     hold_s: float,
     short: bool,
     start_s: float,
+    turn_deg: float | None = 0.0,
+    frames: int | None = None,
     measured_px: float | None,
     predicted_px: float | None,
     relative: float | None,
     not_scored: str | None,
     learned: bool,
 ) -> str:
-    """One start-to-stop run: what was pressed, how far it went against the model, and whether it was learned."""
+    """One start-to-stop run: what was pressed, how far it went against the model, and whether it was learned.
+
+    `turn_deg`: how far the first press had to turn the character (`None`: not known); `frames`: ground shifts
+    measured during the run.
+    """
     label = CATEGORY_LABELS.get(category, category)
     gait = "→".join(GAIT_LABELS.get(g, g) for g in gaits)
     hold = f"按住 {hold_s:.2f}s" if presses <= 1 else f"按 {presses} 次共 {hold_s:.2f}s"
     if short:
         hold += "（短按，未到匀速）"
+    if turn_deg is None:
+        hold += "，起步朝向未知"
+    elif turn_deg >= TURN_NOTE_DEG:
+        hold += f"，起步先转身 {turn_deg:.0f}°"
+    if frames is not None:
+        hold += f"，测得 {frames} 段地面位移"
     if measured_px is not None and predicted_px is not None:
         outcome = f"实测 {measured_px:.0f}px，预测 {predicted_px:.0f}px，误差 {measured_px - predicted_px:+.0f}px"
         if relative is not None:

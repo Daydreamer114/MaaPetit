@@ -35,6 +35,7 @@ from maapetit.agent.pond_walk.model import (
 )
 from maapetit.agent.pond_walk.position import GridPositionEstimator, LineReading
 from maapetit.agent.pond_walk.profile import (
+    MODEL_TAG,
     ErrorStat,
     PondWalkProfile,
     PondWalkProfileStore,
@@ -44,6 +45,7 @@ from maapetit.agent.pond_walk.profile import (
     profile_path,
 )
 from maapetit.agent.pond_walk.report import error_lines, profile_report_lines
+from maapetit.agent.pond_walk.tracker import OVERRUN_POLL_S
 from maapetit.agent.pond_walk.vision import measure_ground_shift, prepare_frame
 from maapetit.agent.task_control import TaskStopped
 
@@ -70,6 +72,8 @@ TRUE_PARAMS = params_from_mapping(
         "sprint.accel_s": 0.3,
     }
 )
+# A character that glides on far longer than the default model has it.
+LONG_GLIDE_PARAMS = params_from_mapping({"walk.speed": 4.4, "walk.stop_lag_s": 0.15, "walk.decel_s": 0.35})
 
 
 # -- a textured top-down world the tracker watches --------------------------------------------------------------
@@ -118,7 +122,8 @@ class _Clock:
 class _SimWalker:
     """A character walking straight up the screen by `TRUE_PARAMS`, tracked by a `PondWalkTracker`."""
 
-    def __init__(self, tracker_kwargs: dict[str, object] | None = None) -> None:
+    def __init__(self, tracker_kwargs: dict[str, object] | None = None, *, true_params: MotionParams = TRUE_PARAMS) -> None:
+        self.true_params = true_params
         self.clock = _Clock()
         self.logs: list[str] = []
         self.tracker = PondWalkTracker(
@@ -136,7 +141,7 @@ class _SimWalker:
         t0 = float(run["t0"])  # type: ignore[arg-type]
         presses = [Press(d - t0, None if u is None else u - t0) for d, u in run["presses"]]  # type: ignore[union-attr]
         switches = [GaitSwitch(t - t0, g) for t, g in run["switches"]]  # type: ignore[union-attr]
-        return KinematicTrace(TRUE_PARAMS, presses, switches, gait0=run["gait0"])  # type: ignore[arg-type]
+        return KinematicTrace(self.true_params, presses, switches, gait0=run["gait0"])  # type: ignore[arg-type]
 
     def y(self) -> float:
         trace = self._trace()
@@ -356,6 +361,35 @@ class PondWalkFitTests(unittest.TestCase):
 
 
 # -- vision -----------------------------------------------------------------------------------------------------
+@lru_cache(maxsize=2)
+def _tiled_ground(marks: float) -> np.ndarray:
+    """Floor tiles repeating every tile (100 x 75 px on screen), with `marks` (0..1) of ground of its own on top."""
+    rng = np.random.default_rng(3)
+    tile = cv2.GaussianBlur(rng.random((75, 100)).astype(np.float32), (0, 0), 2.0)
+    ground = np.tile(cv2.normalize(tile, None, 60, 200, cv2.NORM_MINMAX), (24, 20))
+    if marks > 0.0:
+        noise = cv2.GaussianBlur(rng.random(ground.shape).astype(np.float32), (0, 0), 3.0)
+        ground = ground + marks * 40.0 * cv2.normalize(noise, None, -1, 1, cv2.NORM_MINMAX)
+        for _ in range(int(marks * 300)):
+            x, y = rng.integers(0, ground.shape[1] - 30), rng.integers(0, ground.shape[0] - 30)
+            cv2.circle(ground, (int(x), int(y)), int(rng.integers(4, 12)), float(rng.integers(0, 255)), -1)
+    return np.clip(ground, 0, 255).astype(np.float32)
+
+
+def _ground_frame(ground: np.ndarray, forward_px: float, *, yaw_deg: float = 0.0) -> np.ndarray:
+    """`ground` after walking `forward_px` up the screen, the camera turned `yaw_deg` right about the character."""
+    phi = math.radians(yaw_deg)
+    k = 100.0 / 75.0
+    inv = np.linalg.inv(np.array([[math.cos(phi), k * math.sin(phi)], [-math.sin(phi) / k, math.cos(phi)]]))
+    center = np.array([640.0, 450.0])
+    m = np.hstack([inv, np.zeros((2, 1))])
+    m[:, 2] = np.array([300.0, 500.0]) + center - inv @ (center + np.array([0.0, forward_px]))
+    g = cv2.warpAffine(ground, m, (1280, 720), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+    img = cv2.cvtColor(np.clip(g, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    img[300:470, 600:680] = (90, 60, 200)  # the character
+    return img
+
+
 class PondWalkVisionTests(unittest.TestCase):
     def test_ground_shift_matches_the_walked_distance(self) -> None:
         prev = prepare_frame(_render(10.0, 10.0))
@@ -371,6 +405,55 @@ class PondWalkVisionTests(unittest.TestCase):
                     self.assertAlmostEqual(shift.dy, forward * 75.0, delta=0.6)
                 self.assertAlmostEqual(shift.rotation_deg, yaw, delta=0.3)
                 self.assertGreaterEqual(shift.quality, 0.6)
+
+    def test_repeating_floor_tiles_are_not_read_a_whole_tile_off(self) -> None:
+        # Any shift a whole tile away matches repeating tiles as well: matched over the whole view, 60 / 75 / 90 px
+        # walked read as -15 / 0 / 15 px. Taken near the expected shift instead, and said to be ambiguous.
+        ground = _tiled_ground(0.0)
+        prev = prepare_frame(_ground_frame(ground, 0.0))
+        assert prev is not None
+        for true, predicted in ((60.0, 55.0), (75.0, 80.0), (90.0, 84.0), (130.0, 124.0)):
+            with self.subTest(true=true, predicted=predicted):
+                cur = prepare_frame(_ground_frame(ground, true))
+                assert cur is not None
+                shift = measure_ground_shift(
+                    prev, cur, predicted=(0.0, predicted), search_px=60.0, prediction_sigma_px=10.0
+                )
+                assert shift is not None
+                self.assertAlmostEqual(shift.dy, true, delta=1.5)
+                self.assertTrue(shift.ambiguous)
+        # Unsure of the expected shift by more than a quarter tile: not measured rather than guessed.
+        cur = prepare_frame(_ground_frame(ground, 90.0))
+        assert cur is not None
+        self.assertIsNone(
+            measure_ground_shift(prev, cur, predicted=(0.0, 70.0), search_px=60.0, prediction_sigma_px=30.0)
+        )
+
+    def test_ground_of_its_own_corrects_a_prediction_a_whole_tile_off(self) -> None:
+        ground = _tiled_ground(0.5)
+        prev = prepare_frame(_ground_frame(ground, 0.0))
+        cur = prepare_frame(_ground_frame(ground, 40.0))
+        assert prev is not None and cur is not None
+        shift = measure_ground_shift(prev, cur, predicted=(0.0, 110.0), search_px=30.0, prediction_sigma_px=12.0)
+        assert shift is not None
+        self.assertAlmostEqual(shift.dy, 40.0, delta=1.5)
+        self.assertTrue(shift.realigned)
+        self.assertFalse(shift.ambiguous)
+
+    def test_a_known_camera_turn_is_taken_out_before_matching(self) -> None:
+        for marks in (0.0, 0.5):
+            with self.subTest(marks=marks):
+                ground = _tiled_ground(marks)
+                prev = prepare_frame(_ground_frame(ground, 0.0))
+                cur = prepare_frame(_ground_frame(ground, 90.0, yaw_deg=5.0))
+                assert prev is not None and cur is not None
+                shift = measure_ground_shift(
+                    prev, cur, predicted=(0.0, 86.0), search_px=40.0, rotation_deg=5.0, prediction_sigma_px=10.0
+                )
+                assert shift is not None
+                self.assertAlmostEqual(shift.dx, 0.0, delta=1.5)
+                self.assertAlmostEqual(shift.dy, 90.0, delta=1.5)
+                self.assertAlmostEqual(shift.rotation_deg, 5.0, delta=0.3)
 
     def test_featureless_or_missing_frames_are_not_measured(self) -> None:
         self.assertIsNone(prepare_frame(None))
@@ -484,6 +567,34 @@ class PondWalkProfileTests(unittest.TestCase):
             removed, failed = clear_all_profiles()
             self.assertEqual((removed, failed), ([path], []))
             self.assertEqual(list_profile_paths(), [])
+
+    def test_profiles_of_an_older_model_are_not_reused(self) -> None:
+        # Profiles learned with ground shifts read a whole tile off (v1) say nothing of the walk.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PondWalkProfileStore((1280, 720), path=Path(tmp) / "pond.json")
+            self.assertTrue(store.save(PondWalkProfile(view=ViewSignature((1280, 720)), params=TRUE_PARAMS)))
+            data = json.loads(store.path.read_text(encoding="utf-8"))
+            self.assertEqual(data["model"], MODEL_TAG)
+            data["model"] = "pond_walk_kinematics_v1"
+            store.path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertEqual(
+                store.load(ViewSignature((1280, 720))),
+                (None, "走路标定档案不可用（旧版标定的档案，地面位移量错过整格，请重新运行走路标定）"),
+            )
+            tracker = PondWalkTracker(content_size=(1280, 720), store=store)
+            self.assertFalse(tracker.profile_loaded)
+            self.assertIn("请重新运行走路标定", tracker.profile_note)
+            data["model"] = "pond_walk_kinematics_v9"
+            store.path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertEqual(store.load(ViewSignature((1280, 720))), (None, "走路标定档案不可用（档案版本不同）"))
+
+    def test_recent_scores_drive_the_median(self) -> None:
+        stat = ErrorStat()
+        for rel in [0.9] * 15 + [0.05] * 15:
+            stat.add(10.0, relative=rel)
+        self.assertAlmostEqual(stat.median_rel() or 0.0, 0.475, places=3)
+        self.assertAlmostEqual(stat.median_rel(last=15) or 0.0, 0.05, places=3)
+        self.assertIsNone(ErrorStat().median_rel(last=15))
 
     def test_report_lines(self) -> None:
         stat = ErrorStat()
@@ -659,6 +770,81 @@ class PondWalkTrackerTests(unittest.TestCase):
         assert run is not None
         self.assertIn("gait", run.flags)
 
+    def test_a_glide_longer_than_the_model_keeps_the_run_open(self) -> None:
+        # The model (defaults) has the character stand well before it does: frames still showing it move keep the
+        # run open, so the run is measured to the end and the next press does not start from a wrong standstill.
+        walker = _SimWalker(true_params=LONG_GLIDE_PARAMS)
+        tracker = walker.tracker
+        walker.capture()
+        walker.press()
+        walker.clock.advance(0.5)
+        walker.capture()
+        walker.release()
+        released_at = walker.clock()
+        walker.clock.advance(tracker.settle_wait_s())
+        walker.capture()
+        self.assertTrue(tracker.run_open)
+        self.assertEqual(tracker.settle_wait_s(), OVERRUN_POLL_S)
+        frames = 0
+        while tracker.run_open and frames < 12:
+            walker.clock.advance(OVERRUN_POLL_S)
+            walker.capture()
+            frames += 1
+        self.assertFalse(tracker.run_open)
+        true_stop = released_at + LONG_GLIDE_PARAMS.walk.stop_lag_s + LONG_GLIDE_PARAMS.walk.decel_s
+        self.assertGreater(tracker._rest_since, true_stop - 0.12)
+        line = walker.logs[-1]
+        self.assertTrue(line.startswith("走路起停 #1（沿线巡逻，步行）"))
+        self.assertIn("起步朝向未知", line)
+        self.assertTrue(line.endswith("；不计误差（起步前朝向未知）；已学习。"))
+
+    def test_a_turned_start_is_scored_but_not_for_the_gait(self) -> None:
+        walker = _SimWalker()
+        tracker = walker.tracker
+        for turn_px in (0.0, 0.0, 300.0):
+            walker.capture()
+            if turn_px:
+                tracker.observe(walker.capture(), cam_px_per_deg=10.0)
+                tracker.note_camera(turn_px, 0.0)  # Standing: the character now faces 30 deg off the camera.
+                walker.clock.advance(0.05)
+                walker.capture()
+            walker.press()
+            walker.clock.advance(0.4)
+            walker.capture()
+            walker.release()
+            walker.clock.advance(0.3)
+            walker.capture()
+            walker.clock.advance(0.2)
+            walker.capture()
+        lines = [line for line in walker.logs if line.startswith("走路起停 #")]
+        self.assertEqual(len(lines), 3)
+        self.assertIn("不计误差（起步前朝向未知）", lines[0])
+        self.assertIn("实测", lines[1])
+        self.assertIn("起步先转身 30°", lines[2])
+        self.assertIn("实测", lines[2])
+        self.assertEqual(tracker.session_errors["patrol"].count, 2)
+        self.assertEqual(tracker.session_errors["gait:walk"].count, 1)
+
+    def test_a_sprint_toggle_while_gliding_lands_on_the_next_press(self) -> None:
+        walker = _SimWalker()
+        tracker = walker.tracker
+        walker.capture()
+        walker.press()
+        walker.clock.advance(0.3)
+        walker.sprint(True)
+        walker.clock.advance(0.5)
+        walker.capture()
+        walker.release()
+        walker.clock.advance(0.05)
+        tracker.note_sprint_toggle(False)  # Gliding with no key held: the glide stays a sprint glide.
+        run = tracker._run
+        assert run is not None
+        self.assertEqual([s.gait for s in run.switches], ["sprint"])
+        walker.clock.advance(0.03)
+        tracker.note_forward(True)  # Pressed again before it stood still: walking from here.
+        self.assertEqual([s.gait for s in run.switches], ["sprint", "walk"])
+        self.assertAlmostEqual(run.switches[-1].t, walker.clock(), places=6)
+
     def test_break_chain_drops_the_unobserved_frame(self) -> None:
         walker = _SimWalker()
         walker.capture()
@@ -711,6 +897,25 @@ class PondWalkPatrolIntegrationTests(unittest.TestCase):
         patrol._cam(None, 0, 180)
         self.assertEqual(moves, [(120, 0), (0, 180)])
         self.assertEqual([(dx, dy) for _, dx, dy in tracker._cam_events], [(120.0, 0.0), (0.0, 180.0)])
+
+    def test_fishing_waits_a_few_frames_for_a_glide_past_the_model(self) -> None:
+        most = 1 + ilf.WALK_SETTLE_EXTRA_FRAMES
+        for still_going, expected in ((0, 1), (1, 2), (9, most)):
+            with self.subTest(still_going=still_going):
+                readings = iter([True] * still_going + [False] * 9)
+                captures: list[object] = []
+                sleeps: list[float] = []
+                model = SimpleNamespace(run_open=True, overrunning=False, settle_wait_s=lambda: 0.06)
+
+                def _observe(frame: object, model: SimpleNamespace = model, readings=readings, captures=captures) -> None:
+                    captures.append(frame)
+                    model.overrunning = next(readings)
+
+                model.observe_capture = _observe
+                runtime = SimpleNamespace(stopped=False, sleep=sleeps.append, capture=lambda: "frame")
+                ilf._settle_walk_tracker(runtime, model)  # type: ignore[arg-type]
+                self.assertEqual(len(captures), expected)
+                self.assertEqual(sleeps, [0.06] * expected)  # The model's wait first, then one per frame more.
 
     def test_shore_pulse_reports_keys(self) -> None:
         events: list[tuple[tuple[str, ...], bool, str | None]] = []
@@ -846,6 +1051,172 @@ def _plan(*, bearing: float = 0.0, reach: float = 320.0, dist: float = 5.0, dead
     )
 
 
+class _FakeClock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, dt: float) -> None:
+        self.t += max(0.0, float(dt))
+
+
+class _SprintGame:
+    """The game as the calibration loop meets it: `Shift` enters sprint only while the character moves."""
+
+    def __init__(self, clock: _FakeClock, *, sprint_takes: bool = True, sprinting: bool = False) -> None:
+        self.clock = clock
+        self.sprint_takes = sprint_takes
+        self.walking = False
+        self.sprinting = sprinting
+        self.taps: list[tuple[bool, bool]] = []  # (wanted sprint, walking) per `Shift` tap
+        self.let_go_sprinting = 0
+
+    def tap(self, want: bool) -> None:
+        self.taps.append((want, self.walking))
+        if not want:
+            self.sprinting = False
+        elif self.walking and self.sprint_takes:
+            self.sprinting = True
+
+
+class _FakePatrol:
+    """`_ContinuousLinePatrol` as the calibration loop drives it: walks on, taps `Shift` after 3 straight steps."""
+
+    def __init__(self, game: _SprintGame) -> None:
+        self.game = game
+        self.walking = False
+        self.straight_ticks = 0
+        self.currently_sprinting = False
+        self.last_sprint_toggle_at = -999.0
+        self.last_sprint_stop_at = -999.0
+        self.walk_seconds = 0.0
+        self.preferred_side_sign = 0
+        self.cam_px_per_deg = None
+
+    def startup(self, *_a: object, **_kw: object) -> tuple[bool, None, None, None]:
+        return (True, None, None, None)
+
+    def attach_walk_tracker(self, _tracker: object) -> None:
+        pass
+
+    def start_walk(self, _adapter: object) -> None:
+        self.walking = self.game.walking = True
+
+    def stop_walk(self, _adapter: object) -> None:
+        if not self.walking:
+            return
+        if self.game.sprinting:
+            self.game.let_go_sprinting += 1
+        self.walking = self.game.walking = False
+        self.game.sprinting = False  # It stands still soon after: the game leaves sprint.
+
+    def close(self, adapter: object) -> None:
+        self.stop_walk(adapter)
+
+    def sync_sprint(self, _runtime: object, _adapter: object, _frame: object, now: float, *, want: bool) -> bool:
+        self.currently_sprinting = self.game.sprinting
+        if self.game.sprinting == want:
+            return False
+        self.game.tap(want)
+        self.last_sprint_toggle_at = now
+        if not want:
+            self.last_sprint_stop_at = now
+        self.currently_sprinting = want
+        return True
+
+    def step(self, runtime: object, adapter: object, frame: object, _plan: object, *, now: float, **kw: object) -> tuple[str, float]:
+        self.start_walk(adapter)
+        self.straight_ticks += 1
+        want = bool(kw["enable_sprint"]) and (self.currently_sprinting or self.straight_ticks >= 3)
+        self.sync_sprint(runtime, adapter, frame, now, want=want)
+        self.game.clock.advance(0.1)
+        return ("moved", 30.0)
+
+
+class _FakeWalkModel:
+    def __init__(self, *, run_open: bool = False) -> None:
+        self.failed = False
+        self.run_open = run_open
+        self.facing_offset_deg: float | None = 0.0
+        self.labels: list[tuple[str, str | None]] = []
+        self.sprint_readings: list[bool] = []
+
+    def startup_line(self) -> str:
+        return "走路标定（实验性）已开启"
+
+    def finish_report(self) -> list[str]:
+        return ["走路标定（实验性）本次"]
+
+    def note_capture(self, _frame: object) -> None:
+        pass
+
+    def observe(self, _frame: object, **_kw: object) -> None:
+        pass
+
+    def observe_capture(self, _frame: object) -> None:
+        pass
+
+    def note_step(self, _status: str) -> None:
+        pass
+
+    def settle_wait_s(self) -> float:
+        return 0.0
+
+    def set_context(self, category: str | None) -> None:
+        self.labels.append(("context", category))
+
+    def set_run_category(self, category: str) -> None:
+        self.labels.append(("run", category))
+
+    def hold_distance_px(self, _gait: str, hold_s: float) -> float:
+        return 20.0 + 300.0 * hold_s
+
+    def stop_distance_px(self) -> float:
+        return 40.0
+
+    def cruise_speed_px_s(self, _gait: str) -> float:
+        return 420.0
+
+    def note_sprint_state(self, sprinting: bool, *, frame: object = None) -> None:
+        del frame
+        self.sprint_readings.append(sprinting)
+
+
+def _calibration_harness(
+    game: _SprintGame, model: _FakeWalkModel
+) -> tuple[SimpleNamespace, SimpleNamespace, list[tuple[str, bool]], contextlib.ExitStack]:
+    clock = game.clock
+    logs: list[tuple[str, bool]] = []
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    def _capture() -> np.ndarray:
+        clock.advance(0.02)
+        return frame
+
+    runtime = SimpleNamespace(
+        stopped=False,
+        capture=_capture,
+        sleep=clock.advance,
+        log=lambda text, detail=False, **_kw: logs.append((text, bool(detail))),
+        display_profile=None,
+        capture_horizontal_scale=1.0,
+    )
+    adapter = SimpleNamespace(wait=lambda s, restore=False: clock.advance(s), release=lambda: None)
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch.object(pwc, "ensure_fishing_rod_equipped", return_value=True))
+    stack.enter_context(patch.object(pwc, "_resolve_inland_segmenter", return_value=(None, "v3", None)))
+    stack.enter_context(patch.object(pwc, "FishingVision", return_value=None))
+    stack.enter_context(patch.object(pwc, "_ContinuousLinePatrol", return_value=_FakePatrol(game)))
+    stack.enter_context(patch.object(pwc.PondWalkTracker, "for_runtime", return_value=model))
+    stack.enter_context(patch.object(pwc, "plan_white_line_contour_2d", return_value=_plan()))
+    stack.enter_context(patch.object(pwc, "_shows_sprint", side_effect=lambda _rt, _frame: game.sprinting))
+    stack.enter_context(patch.object(pwc, "task_time", SimpleNamespace(monotonic=clock)))
+    stack.enter_context(patch.object(pwc, "time", SimpleNamespace(perf_counter=clock)))
+    return runtime, adapter, logs, stack
+
+
 class PondWalkCalibrationTaskTests(unittest.TestCase):
     def test_actions(self) -> None:
         self.assertEqual(pwc._normalize_action("VIEW"), "view")
@@ -863,12 +1234,83 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
         queue = pwc._trial_queue()
         self.assertEqual(queue[0].gait, "walk")
         self.assertEqual(queue[-1].gait, "sprint")
+        # Walk trials start facing the camera's forward: not before a first press shows which way it faces.
+        self.assertIsNone(pwc.pick_trial(queue, _plan(), tracker))
+        tracker.note_forward(True)
+        tracker.note_forward(False)
         short = pwc.pick_trial(queue, _plan(reach=130.0), tracker)
         assert short is not None
         self.assertEqual((short.gait, short.hold_s), ("walk", 0.05))
         self.assertIsNone(pwc.pick_trial(queue, _plan(reach=60.0), tracker))
         longest = max((t for t in queue if t.gait == "walk"), key=lambda t: t.hold_s)
         self.assertIsNotNone(pwc.pick_trial([longest], _plan(reach=330.0), tracker))
+        tracker.observe(_blank(), cam_px_per_deg=10.0)
+        tracker.note_camera(60.0, 0.0)  # Standing, the camera turned 6 deg: a press would turn the character first.
+        self.assertIsNone(pwc.pick_trial(queue, _plan(), tracker))
+        # Sprint trials come after the walk trials, and let go while sprinting: the glide must fit as well.
+        sprints = [t for t in queue if t.gait == "sprint"]
+        self.assertIsNone(pwc.pick_trial(sprints, _plan(), tracker))
+        picked = pwc.pick_sprint_trial(sprints, _plan(), tracker)
+        assert picked is not None
+        self.assertEqual(picked.hold_s, 0.0)
+        self.assertIsNone(pwc.pick_sprint_trial(queue, _plan(), tracker))
+        self.assertIsNone(pwc.pick_sprint_trial(sprints, _plan(reach=30.0), tracker))
+
+    def test_walk_trials_start_standing_still_and_not_sprinting(self) -> None:
+        trial = pwc._Trial("walk", 0.1)
+        for model, game, expected in (
+            (_FakeWalkModel(run_open=True), _SprintGame(_FakeClock()), "not_settled"),
+            (_FakeWalkModel(), _SprintGame(_FakeClock(), sprinting=True), "sprint_on"),
+            (_FakeWalkModel(), _SprintGame(_FakeClock()), "done"),
+        ):
+            with self.subTest(expected=expected):
+                runtime, adapter, _logs, stack = _calibration_harness(game, model)
+                patrol = _FakePatrol(game)
+                if not game.sprinting:
+                    patrol.start_walk(adapter)  # Walking up to the trial (a frame at rest still showing sprint else).
+                with stack:
+                    result = pwc.run_trial(runtime, adapter, patrol, model, trial)  # type: ignore[arg-type]
+                self.assertEqual(result, expected)
+                self.assertFalse(patrol.walking)
+                pressed = ("context", "calibration") in model.labels
+                self.assertEqual(pressed, expected == "done")
+                if pressed:
+                    self.assertAlmostEqual(patrol.walk_seconds, 0.1)
+                    self.assertEqual(model.labels, [("context", "calibration"), ("context", None)])
+
+    def test_sprint_is_only_asked_for_while_walking_and_let_go_while_sprinting(self) -> None:
+        game = _SprintGame(_FakeClock(), sprinting=True)  # Still sprinting from before the task.
+        model = _FakeWalkModel()
+        runtime, adapter, logs, stack = _calibration_harness(game, model)
+        with stack:
+            self.assertTrue(pwc.run_pond_walk_calibration(runtime, adapter, {}))  # type: ignore[arg-type]
+        queue = pwc._trial_queue()
+        walk_n = sum(t.gait == "walk" for t in queue)
+        sprint_n = len(queue) - walk_n
+        detail = [text for text, file_only in logs if file_only]
+        self.assertEqual(sum(text.startswith("试走（步行按住") for text in detail), walk_n)
+        self.assertEqual(sum(text.startswith("试走（奔跑中再跑") for text in detail), sprint_n)
+        # Every `Shift` tap went out while walking: one to leave sprint before the walk trials, one per sprint trial.
+        self.assertTrue(all(walking for _want, walking in game.taps))
+        self.assertEqual([want for want, _ in game.taps], [False] + [True] * sprint_n)
+        self.assertEqual(game.let_go_sprinting, sprint_n)
+        self.assertEqual(model.labels.count(("run", "calibration")), sprint_n)
+        self.assertEqual(model.sprint_readings, [False] * sprint_n)
+        shown = [text for text, file_only in logs if not file_only]
+        self.assertTrue(shown[0].startswith(f"走路标定开始：沿白线走，在长直道上停下试走 {walk_n} 次步行，再在奔跑中松键 {sprint_n} 次"))
+        self.assertFalse(any("Shift" in text for text in shown))
+        self.assertTrue(shown[-1].startswith("走路标定结束"))
+
+    def test_sprint_trials_are_dropped_when_shift_never_takes(self) -> None:
+        game = _SprintGame(_FakeClock(), sprint_takes=False)
+        model = _FakeWalkModel()
+        runtime, adapter, logs, stack = _calibration_harness(game, model)
+        with stack:
+            self.assertTrue(pwc.run_pond_walk_calibration(runtime, adapter, {}))  # type: ignore[arg-type]
+        self.assertEqual(game.taps, [(True, True)] * (pwc.MAX_SPRINT_TOGGLES + 1))
+        self.assertIn(("多次按 Shift 都没有进入奔跑，跳过奔跑试走。", False), logs)
+        self.assertFalse(any(text.startswith("试走（奔跑中再跑") for text, _ in logs))
+        self.assertEqual(game.let_go_sprinting, 0)
 
     def test_view_and_reset(self) -> None:
         logs: list[tuple[str, bool]] = []
@@ -882,6 +1324,10 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
             store = PondWalkProfileStore((1280, 720))
             store.save(PondWalkProfile(view=ViewSignature((1280, 720)), params=TRUE_PARAMS))
             (store.path.parent / "pond-1920x1080.json").write_text("{", encoding="utf-8")
+            old = PondWalkProfileStore((2560, 1440))
+            old.save(PondWalkProfile(view=ViewSignature((2560, 1440)), params=TRUE_PARAMS))
+            data = json.loads(old.path.read_text(encoding="utf-8"))
+            old.path.write_text(json.dumps({**data, "model": "pond_walk_kinematics_v1"}), encoding="utf-8")
             logs.clear()
             self.assertTrue(pwc._view_profiles(runtime))  # type: ignore[arg-type]
             file_only = [text for text, detail in logs if detail]
@@ -889,12 +1335,17 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
             self.assertTrue(any(line.startswith("走路标定档案（1280×720）") for line in file_only))
             self.assertTrue(any(line.startswith("视角：游戏分辨率 1280×720") for line in file_only))
             self.assertTrue(any("已损坏" in line for line in file_only))
+            self.assertTrue(any("旧版标定" in line and "pond-2560x1440" in line for line in file_only))
             self.assertEqual(
-                shown, ["已把 1 份走路标定档案写入日志文件，另有 1 份无法读取；可在「设置 → 调试 → 导出日志」打包查看。"]
+                shown,
+                [
+                    "已把 1 份走路标定档案写入日志文件，另有 2 份无法读取（其中 1 份是旧版标定，请重新运行走路标定）；"
+                    "可在「设置 → 调试 → 导出日志」打包查看。"
+                ],
             )
             logs.clear()
             self.assertTrue(pwc._reset_profiles(runtime))  # type: ignore[arg-type]
-            self.assertIn("删除 2 个档案", logs[-1][0])
+            self.assertIn("删除 3 个档案", logs[-1][0])
             self.assertFalse(logs[-1][1])
             self.assertEqual(list_profile_paths(), [])
 
