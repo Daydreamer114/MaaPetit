@@ -967,6 +967,7 @@ class PondWalkTrackerTests(unittest.TestCase):
         self.assertEqual(len(diagnosis), 1)
         self.assertIn("间隔 0.080~0.080s，中位数 0.080s", diagnosis[0])
         self.assertIn("；主帧对 ", diagnosis[0])
+        self.assertRegex(diagnosis[0], r"测出 \d+、整格待定 \d+、未测出 \d+")
         self.assertTrue(any(line.startswith("未测出的原因：") and "整格不确定 " in line for line in summary))
         self.assertTrue(any("截图耗时中位数 20ms、最长 20ms" in line for line in summary))
 

@@ -266,7 +266,7 @@ class PairStats:
             spacing = f"间隔中位数 {statistics.median(dts):.3f}s"
             if key == "near":
                 spacing = f"间隔 {dts[0]:.3f}~{dts[-1]:.3f}s，中位数 {statistics.median(dts):.3f}s"
-            text = f"{name} {k.pairs} 对（{spacing}），测出 {k.measured}、只知不足一格 {k.wrapped}、未测出 {k.unmeasured}"
+            text = f"{name} {k.pairs} 对（{spacing}），测出 {k.measured}、整格待定 {k.wrapped}、未测出 {k.unmeasured}"
             if k.qualities:
                 text += f"，测出的匹配质量中位数 {statistics.median(k.qualities):.2f}"
             parts.append(text)
