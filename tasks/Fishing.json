@@ -1059,6 +1059,77 @@
         }
       ]
     },
+    "InlandLakeFishing_WalkModel": {
+      "type": "switch",
+      "label": "$option.InlandLakeFishing_WalkModel.label",
+      "description": "$option.InlandLakeFishing_WalkModel.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "walk_model": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "walk_model": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondWalkCalibration_Action": {
+      "type": "select",
+      "label": "$option.PondWalkCalibration_Action.label",
+      "description": "$option.PondWalkCalibration_Action.description",
+      "default_case": "calibrate",
+      "cases": [
+        {
+          "name": "calibrate",
+          "label": "$option.PondWalkCalibration_Action.case.calibrate",
+          "pipeline_override": {
+            "MaaPetit_PondWalkCalibration": {
+              "custom_action_param": {
+                "action": "calibrate"
+              }
+            }
+          }
+        },
+        {
+          "name": "view",
+          "label": "$option.PondWalkCalibration_Action.case.view",
+          "pipeline_override": {
+            "MaaPetit_PondWalkCalibration": {
+              "custom_action_param": {
+                "action": "view"
+              }
+            }
+          }
+        },
+        {
+          "name": "reset",
+          "label": "$option.PondWalkCalibration_Action.case.reset",
+          "pipeline_override": {
+            "MaaPetit_PondWalkCalibration": {
+              "custom_action_param": {
+                "action": "reset"
+              }
+            }
+          }
+        }
+      ]
+    },
     "InlandLakeFishing_SunHours": {
       "type": "input",
       "label": "$option.TreeChopping_SunHours.label",
@@ -1611,6 +1682,7 @@
         "InlandLakeFishing_LineModel",
         "InlandLakeFishing_RouteEndMode",
         "InlandLakeFishing_EnableSprint",
+        "InlandLakeFishing_WalkModel",
         "InlandLakeFishing_SunHours",
         "InlandLakeFishing_AutoEat",
         "InlandLakeFishing_RecordHarvest",
@@ -1725,6 +1797,25 @@
         "petit_linux_gamescope",
         "petit_linux_portal",
         "petit_macos"
+      ]
+    },
+    {
+      "name": "pond_walk_calibration",
+      "label": "$task.pond_walk_calibration.label",
+      "description": "$task.pond_walk_calibration.description",
+      "group": [
+        "experimental"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_PondWalkCalibration",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
+      ],
+      "option": [
+        "PondWalkCalibration_Action"
       ]
     }
   ]

@@ -152,6 +152,7 @@ The task stops when reaching the target catch count or custom stop limit, when t
 | **White-Line Patrol Model** | `4-Class Multi-Lighting v7 (Default, 480×288)` | Choose the local AI model for white-line and water segmentation: defaults to the 4-class multi-lighting v7 model (enhanced for winter snow, warm sunset, pale sandy soil, night corners, and false-positive rejection), or switch back to 4-class v6 (`480×288`) or lightweight 3-class classic v4 (`320×192` with classic white-line fusion) for lower CPU overhead or patrol comparison. |
 | **Route Dead-End Behavior** | `Turn 180° and patrol back and forth (Recommended)` | Controls what happens at the end of an open line (180° turnaround or stop cleanly). Closed loops naturally follow corners forever and ignore this setting. |
 | **Auto-Sprint on Patrol** | `On` | When enabled, automatically presses `Shift` to sprint on straight white-line stretches and slows down for corners, dead ends, or fish shadows; turn off to walk normally throughout the patrol. |
+| **Walk Model (Experimental)** | `Off` | When on, measures how far each start-to-stop actually goes while patrolling, keeps learning the walk and sprint model, and estimates the character's tile position along the white line; it only observes and does not change patrolling, corners or casting. See [Walk Model (Experimental)](#walk-model-experimental). |
 | **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | Enter the sunrise/sunset from Weather Clock → Daylight (server time UTC+8). Keep default if unchanged; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | **Auto-Eat Food at 0 Stamina** | `On (Recommended)` | Presses `Z` to eat quick-bar food at 0 stamina; stops safely when no food remains. |
 | **Log Caught Fish Names** | `On (Recommended)` | Recognizes caught species names and rarity and writes them to the dedicated Pond Fishing report. |
@@ -165,6 +166,28 @@ Pond Auto-Fishing relies primarily on local AI semantic segmentation for water a
 - The game's default daylight is **sunrise 07:00, sunset 16:00**. If you customized Weather Clock → Daylight, enter your sunrise and sunset pair (e.g., `06:00` / `18:00`).
 - Daylight changes in game take effect **after 06:00 the next day**; keep your old pair on the day you change it.
 - Invalid values (day or night shorter than 6 hours, or malformed times) log a warning and fall back to `07:00` / `16:00`.
+
+### Walk Model (Experimental)
+
+**Walk Model (Experimental)** is off by default. When on, every time the pond patrol starts from standing and stops again, it measures how far the character actually went from how the ground moved between frames, compares that with the current walk model, and keeps refining the start delay, acceleration, cruise speed and glide after release for walking and sprinting. Patrolling along the line, short steps up to a corner, the walk to the shore, the walk back to the line and the stop before a cast all feed the learning; an occasional run blocked by the shore air-wall or measured badly is left out so it cannot skew the model.
+
+It only observes and does not change patrolling, corners or casting. When the task ends, the log shows:
+
+- Frames processed, start-to-stop runs learned and outliers left out.
+- Cruise speed, start delay, acceleration and glide distance for walking and sprinting.
+- Confidence (0 to 1; below 0.5 counts as not usable).
+- Start-to-stop displacement errors (measured minus predicted) by source.
+- The position estimate: tiles walked along the line, current tile and heading, corners passed and returns to a known corner.
+
+The result is saved as a walk calibration profile, one per game resolution, under `config/pond_walk/` in the data directory, and learning continues from it next time. The profile records the view it was learned in (resolution, camera pitched fully top-down, tile size on screen); if the camera pitch, aspect ratio or tile size differs, the old profile is not reused and a new one is built for the new view when the run ends.
+
+To calibrate on its own first, add **Walk Calibration (Pond)** under **Add Task → Experimental Tasks** and pick its **Action**:
+
+| Action | Description |
+| --- | --- |
+| `Calibrate` | Run it standing on the pond white line with the fishing rod out. It patrols the line and stops for test walks (walking first, then sprinting) on straight stretches where at least 3 tiles ahead are visible, for at most about 2.5 minutes; do not use the keyboard or mouse meanwhile. It then saves the profile and logs the same statistics as above. |
+| `View Profiles` | Lists the saved profiles in the log: model parameters, confidence, error statistics and view. |
+| `Reset Profiles` | Deletes all walk calibration profiles so learning starts again from the defaults. |
 
 ## Troubleshooting
 

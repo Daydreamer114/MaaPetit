@@ -335,12 +335,23 @@
       "line_model": "v7",
       "route_end_mode": "turnaround",
       "enable_sprint": true,
+      "walk_model": false,
       "sunrise": "07:00",
       "sunset": "16:00",
       "record_harvest": true,
       "align_camera": true
     },
     "timeout": 7200000
+  },
+  "MaaPetit_PondWalkCalibration": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.pond_walk_calibration",
+    "custom_action_param": {
+      "action": "calibrate",
+      "max_seconds": 150
+    },
+    "timeout": 900000
   },
   "MaaPetit_RecipeExplore": {
     "recognition": "DirectHit",

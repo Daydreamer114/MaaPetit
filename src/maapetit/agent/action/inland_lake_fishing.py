@@ -159,8 +159,9 @@ from maapetit.agent.network_recovery import (
     NetworkRecovered,
     NetworkStopped,
 )
+from maapetit.agent.pond_walk import PondWalkTracker
 from maapetit.agent.registration import agent_action
-from maapetit.agent.task_control import active_clock, task_time
+from maapetit.agent.task_control import TaskStopped, active_clock, task_time
 from maapetit.agent.time_budget import TimeBudget, start_budget, stop_budget, timed
 from maapetit.agent.tree_chopping_line import (
     GAME_DEFAULT_SUNRISE_H,
@@ -445,7 +446,14 @@ def _measure_ground_shift_px(prev_frame: Frame, cur_frame: Frame) -> tuple[float
     return (float(sx) * scale_x, float(sy) * scale_y)
 
 
-def _hold_keys_pulse(adapter: ForegroundInput, keys: tuple[str, ...], duration_s: float) -> None:
+def _hold_keys_pulse(
+    adapter: ForegroundInput,
+    keys: tuple[str, ...],
+    duration_s: float,
+    *,
+    walk_tracker: PondWalkTracker | None = None,
+    category: str | None = None,
+) -> None:
     """Simultaneously hold 1–2 logical movement bindings for `duration_s`, always releasing cleanly."""
     if not keys or duration_s <= 0.0:
         return
@@ -456,10 +464,14 @@ def _hold_keys_pulse(adapter: ForegroundInput, keys: tuple[str, ...], duration_s
         for b in bindings:
             adapter._down(b)
             held.append(b)
+        if walk_tracker is not None:
+            walk_tracker.note_keys(keys, down=True, category=category)
         adapter.wait(duration_s, restore=False)
     finally:
         for b in reversed(held):
             release_binding(adapter, b)
+        if walk_tracker is not None and held:
+            walk_tracker.note_keys(keys, down=False)
 
 
 def _choose_shore_approach_keys(
@@ -540,6 +552,7 @@ def _approach_shore_airwall(
     skip_zones: list[SkipZone],
     water_mask: Frame | None = None,
     segment_frame: Callable[[Frame], InlandSegResult | None] | None = None,
+    walk_tracker: PondWalkTracker | None = None,
 ) -> _ShoreApproachResult:
     """Walk toward the fish/water until bumped against the shoreline air-wall, then reacquire the fish."""
     init_shore_dist = _measure_shore_distance_px((target.cx, target.cy), water_mask)
@@ -562,11 +575,13 @@ def _approach_shore_airwall(
         if runtime.stopped:
             return _ShoreApproachResult(None, prev_frame, keys, moved_pulses, cum_dx, cum_dy, hit_airwall)
         dur = SHORE_APPROACH_FIRST_PULSE_S if pulse_idx == 0 else SHORE_APPROACH_PULSE_S
-        _hold_keys_pulse(adapter, keys, dur)
+        _hold_keys_pulse(adapter, keys, dur, walk_tracker=walk_tracker, category="shore")
         runtime.sleep(SHORE_APPROACH_SETTLE_S)
         cur_frame = runtime.capture()
         if cur_frame is None:
             break
+        if walk_tracker is not None:
+            walk_tracker.observe_capture(cur_frame)
         sdx, sdy = _measure_ground_shift_px(prev_frame, cur_frame)
         step_dist = math.hypot(sdx, sdy)
         prev_frame = cur_frame
@@ -576,6 +591,8 @@ def _approach_shore_airwall(
         exp_y += sdy
         if step_dist < SHORE_AIRWALL_STALL_PX:
             stall_streak += 1
+            if walk_tracker is not None:
+                walk_tracker.note_blocked()
             at_water_edge = False
             if moved_pulses >= 1 and segment_frame is not None:
                 seg_now = segment_frame(cur_frame)
@@ -604,6 +621,8 @@ def _approach_shore_airwall(
         settled = runtime.capture()
         if settled is not None:
             prev_frame = settled
+            if walk_tracker is not None:
+                walk_tracker.observe_capture(settled)
         if cum_dx != 0.0 or cum_dy != 0.0:
             skip_zones[:] = shift_skip_zones(
                 skip_zones, shift_dx=cum_dx, shift_dy=cum_dy, now=task_time.monotonic()
@@ -631,6 +650,7 @@ def _return_to_white_line(
     *,
     plan_line_fn: PlanLineFn,
     skip_zones: list[SkipZone],
+    walk_tracker: PondWalkTracker | None = None,
 ) -> None:
     """Step cleanly back toward the white line after leaving it to fish from the shoreline air-wall."""
     if (
@@ -642,6 +662,8 @@ def _return_to_white_line(
     frame = runtime.capture()
     if frame is None:
         return
+    if walk_tracker is not None:
+        walk_tracker.observe_capture(frame)
     plan = plan_line_fn(frame)
     if plan.found and plan.dist_to_line_px <= SHORE_RETURN_DONE_LINE_DIST_PX:
         return
@@ -658,11 +680,13 @@ def _return_to_white_line(
         if runtime.stopped:
             break
         dur = SHORE_RETURN_FIRST_PULSE_S if pulse_idx == 0 else SHORE_RETURN_PULSE_S
-        _hold_keys_pulse(adapter, back_keys, dur)
+        _hold_keys_pulse(adapter, back_keys, dur, walk_tracker=walk_tracker, category="return")
         runtime.sleep(SHORE_APPROACH_SETTLE_S)
         nxt = runtime.capture()
         if nxt is None:
             break
+        if walk_tracker is not None:
+            walk_tracker.observe_capture(nxt)
         sdx, sdy = _measure_ground_shift_px(prev_frame, nxt)
         prev_frame = nxt
         cum_dx += sdx
@@ -672,6 +696,8 @@ def _return_to_white_line(
             break
         if math.hypot(sdx, sdy) < SHORE_AIRWALL_STALL_PX:
             stall_streak += 1
+            if walk_tracker is not None:
+                walk_tracker.note_blocked()
             if stall_streak >= SHORE_AIRWALL_CONFIRM_STREAK:
                 break
         else:
@@ -756,6 +782,8 @@ class _ContinuousLinePatrol:
         self._turn_hint_ticks: int = 0
         self._last_seen_straight: bool = False
         self._dead_end_creep_ticks: int = 0
+        # Experimental walk model (#768): `None` unless the option is on; it only watches.
+        self.walk_tracker: PondWalkTracker | None = None
 
     @property
     def grid_steps(self) -> int:
@@ -950,18 +978,36 @@ class _ContinuousLinePatrol:
         set_line_light(light)
         return light
 
+    def attach_walk_tracker(self, tracker: PondWalkTracker) -> None:
+        """Let the walk model (#768) hear of `W`, sprint toggles and camera moves; it never acts itself."""
+        self.walk_tracker = tracker
+        move = self._cam
+
+        def _cam_noted(*args: Any, **kwargs: Any) -> object:
+            result = move(*args, **kwargs)
+            dx = args[1] if len(args) > 1 else kwargs.get("dx", 0)
+            dy = args[2] if len(args) > 2 else kwargs.get("dy", 0)
+            tracker.note_camera(float(dx), float(dy))
+            return result
+
+        self._cam = _cam_noted
+
     def start_walk(self, adapter: ForegroundInput) -> None:
         if self.walking:
             return
         adapter.check()
         adapter._down(adapter.bindings.get("forward"))
         self.walking = True
+        if self.walk_tracker is not None:
+            self.walk_tracker.note_forward(True)
 
     def stop_walk(self, adapter: ForegroundInput) -> None:
         if not self.walking:
             return
         release_binding(adapter, adapter.bindings.get("forward"))
         self.walking = False
+        if self.walk_tracker is not None:
+            self.walk_tracker.note_forward(False)
 
     def sync_sprint(
         self,
@@ -978,6 +1024,8 @@ class _ContinuousLinePatrol:
             frame, horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0)
         )
         self.currently_sprinting = sprinting_now
+        if self.walk_tracker is not None:
+            self.walk_tracker.note_sprint_state(sprinting_now, frame=frame)
         if sprinting_now == want:
             return False
         if want and (now - self.last_sprint_toggle_at) < 1.8:
@@ -994,6 +1042,8 @@ class _ContinuousLinePatrol:
             wall_time.sleep(0.04)
         finally:
             release_binding(adapter, bind)
+        if self.walk_tracker is not None:
+            self.walk_tracker.note_sprint_toggle(want)
         self.last_sprint_frame = frame
         self.last_sprint_toggle_at = now
         if not want:
@@ -1374,6 +1424,7 @@ def _confirm_inland_fish(
     target_quality: str,
     skip_zones: list[SkipZone],
     chain_frame_at: float | None = None,
+    walk_tracker: PondWalkTracker | None = None,
 ) -> tuple[FishShadow, Frame] | None:
     """Confirm a candidate fish shadow on a second settled frame without turning the camera."""
     delay = FISH_CONFIRM_SETTLE_S
@@ -1388,6 +1439,10 @@ def _confirm_inland_fish(
     frame2 = runtime.capture()
     if frame2 is None:
         return None
+    if walk_tracker is not None:
+        # The walk just stopped for this fish: the cast stop point (#768).
+        walk_tracker.set_run_category("cast_stop")
+        walk_tracker.observe_capture(frame2)
     fishes2 = filter_castable_inland_fishes(
         detect_fish(frame2),
         target_quality=target_quality,
@@ -2460,6 +2515,32 @@ def _guard_patrol_frame(
     return ("ok", stam.frame)
 
 
+def _settle_walk_tracker(runtime: Runtime, walk_tracker: PondWalkTracker | None) -> None:
+    """Walk model on (#768): let the last start-to-stop run end on a frame before the character moves again or
+    fishing starts (which the model cannot follow), so the run and a release noted for it are measured."""
+    if walk_tracker is None or runtime.stopped or not walk_tracker.run_open:
+        return
+    wait_s = walk_tracker.settle_wait_s()
+    if wait_s > 0.0:
+        runtime.sleep(wait_s)
+    if not runtime.stopped:
+        walk_tracker.observe_capture(runtime.capture())
+
+
+def _start_walk_tracker(runtime: Runtime, patrol: _ContinuousLinePatrol) -> PondWalkTracker | None:
+    """Attach the experimental walk model (#768); the patrol acts exactly as without it."""
+    try:
+        walk_tracker = PondWalkTracker.for_runtime(runtime)
+    except TaskStopped:
+        raise
+    except Exception as exc:  # noqa: BLE001 - an experimental observer must never stop the patrol
+        runtime.log(f"走路标定（实验性）未能启动，本次照常巡逻：{type(exc).__name__}: {exc}")
+        return None
+    patrol.attach_walk_tracker(walk_tracker)
+    runtime.log(walk_tracker.startup_line())
+    return walk_tracker
+
+
 def _run_confirmed_school_session(
     runtime: Runtime,
     adapter: ForegroundInput,
@@ -2500,6 +2581,7 @@ def _run_confirmed_school_session(
     sampler: CoastalSampleCollector | None = None,
     cast_strategy_key: str = "",
     independent_tracker: CoastalAdaptiveTracker | None = None,
+    walk_tracker: PondWalkTracker | None = None,
 ) -> tuple[Literal["continue", "stop", "stopped", "network_disconnected", "rod_equip_failed"], float]:
     """Approach shoreline air-wall, chain catches in the same pond, then step back onto the white line."""
     retrying_range = counters.range_retry is not None
@@ -2507,6 +2589,7 @@ def _run_confirmed_school_session(
     cur_target, cur_frame = initial_target, initial_frame
     approach_res: _ShoreApproachResult | None = None
     next_skip_until = 0.0
+    _settle_walk_tracker(runtime, walk_tracker)
 
     if approach_shore:
         with timed("approach"):
@@ -2521,6 +2604,7 @@ def _run_confirmed_school_session(
                 skip_zones=skip_zones,
                 water_mask=water_mask,
                 segment_frame=segment_frame,
+                walk_tracker=walk_tracker,
             )
         if runtime.stopped:
             counters.stop_reason = "手动停止"
@@ -2529,13 +2613,23 @@ def _run_confirmed_school_session(
         post_water = post_seg.water_mask if (post_seg is not None and post_seg.water_px >= 2000) else None
         if approach_res.target is None or is_fish_separated_by_land_barrier(approach_res.target, post_water):
             with timed("approach"):
-                _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
+                _return_to_white_line(
+                    runtime,
+                    adapter,
+                    approach_res,
+                    plan_line_fn=plan_frame,
+                    skip_zones=skip_zones,
+                    walk_tracker=walk_tracker,
+                )
             return ("continue", task_time.monotonic() + 1.2)
         cur_target, cur_frame = approach_res.target, approach_res.frame
 
     chained = 0
     cancel_switches = 0
+    _settle_walk_tracker(runtime, walk_tracker)
     while chained < MAX_CHAINED_SCHOOL_CATCHES:
+        if walk_tracker is not None:
+            walk_tracker.begin_external("fishing")
         outcome = _fish_confirmed_target(
             runtime,
             adapter,
@@ -2573,12 +2667,21 @@ def _run_confirmed_school_session(
             independent_tracker=independent_tracker,
             recast_used=retrying_range,
         )
+        if walk_tracker is not None:
+            walk_tracker.end_external(walking=patrol.walking)
         retrying_range = False
         if outcome.status == "retry_route":
             patrol.restore_pitch_quick(runtime, adapter)
             # Use the fish's original route coordinates, not its position at the water's edge.
             if approach_res is not None:
-                _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
+                _return_to_white_line(
+                    runtime,
+                    adapter,
+                    approach_res,
+                    plan_line_fn=plan_frame,
+                    skip_zones=skip_zones,
+                    walk_tracker=walk_tracker,
+                )
             if not runtime.stopped and stop_ctrl.timed_stop() is None:
                 origin = initial_target if not chained and not cancel_switches else cur_target
                 counters.range_retry = RouteRecast(origin, patrol.walk_seconds, task_time.monotonic())
@@ -2674,7 +2777,14 @@ def _run_confirmed_school_session(
 
     if approach_res is not None:
         with timed("approach"):
-            _return_to_white_line(runtime, adapter, approach_res, plan_line_fn=plan_frame, skip_zones=skip_zones)
+            _return_to_white_line(
+                runtime,
+                adapter,
+                approach_res,
+                plan_line_fn=plan_frame,
+                skip_zones=skip_zones,
+                walk_tracker=walk_tracker,
+            )
     return ("continue", next_skip_until)
 
 
@@ -2757,6 +2867,12 @@ def _emit_inland_telemetry(
             extra["eat_s"] = eat_s
     if counters.hud_recheck_false_stops > 0:
         extra["hud_recheck_false_stops"] = counters.hud_recheck_false_stops
+    walk_tracker = patrol.walk_tracker
+    if walk_tracker is not None:
+        extra["walk_model"] = True
+        extra["walk_runs"] = walk_tracker.counts.learnable
+        extra["walk_conf"] = round(walk_tracker.gait_confidence("walk"), 2)
+        extra["sprint_conf"] = round(walk_tracker.gait_confidence("sprint"), 2)
     record_task_metrics(
         mode="inland_lake",
         casts=counters.casts,
@@ -2942,6 +3058,7 @@ def run_inland_lake_fishing(
             runtime.log(f"焕彩截图目录无效，本次不保存截图：{exc}")
     align_camera = bool(params.get("align_camera", True))
     enable_sprint = bool(params.get("enable_sprint", True))
+    walk_model = params.get("walk_model") is True
     approach_shore = bool(params.get("approach_shore", True))
     target_quality = normalize_fish_target_quality(params.get("target_quality", "all"))
     cast_strategy = resolve_coastal_cast_strategy(params.get("cast_strategy"))
@@ -3014,6 +3131,7 @@ def run_inland_lake_fishing(
 
     popup_state = _PatrolPopupState()
     budget: TimeBudget | None = None
+    walk_tracker: PondWalkTracker | None = None
 
     try:
         budget = start_budget()
@@ -3061,6 +3179,9 @@ def run_inland_lake_fishing(
                 runtime.log("未获取到游戏画面，鱼塘自动钓鱼停止。")
             counters.telemetry_stop_reason = start_reason or "no_start_line"
             return InlandLakeFishingResult(False, 0, 0, 0, 0, counters.telemetry_stop_reason)
+
+        if walk_model:
+            walk_tracker = _start_walk_tracker(runtime, patrol)
 
         sampler.submit(
             start_frame,
@@ -3135,6 +3256,8 @@ def run_inland_lake_fishing(
                 return InlandLakeFishingResult(
                     False, counters.catches, counters.casts, counters.eats, patrol.grid_steps, "empty_frame"
                 )
+            if walk_tracker is not None:
+                walk_tracker.note_capture(frame)
 
             guard_status, frame = _guard_patrol_frame(
                 runtime,
@@ -3151,6 +3274,8 @@ def run_inland_lake_fishing(
                 popup_state=popup_state,
             )
             if guard_status == "continue":
+                if walk_tracker is not None:
+                    walk_tracker.break_chain()
                 continue
             if guard_status == "stop":
                 break
@@ -3226,6 +3351,7 @@ def run_inland_lake_fishing(
                         detect_fish,
                         target_quality=target_quality,
                         skip_zones=skip_zones,
+                        walk_tracker=walk_tracker,
                     )
                     if runtime.stopped:
                         counters.stop_reason = "手动停止"
@@ -3276,6 +3402,7 @@ def run_inland_lake_fishing(
                             sampler=sampler,
                             cast_strategy_key=cast_strategy.key,
                             independent_tracker=independent_tracker,
+                            walk_tracker=walk_tracker,
                         )
                         if new_skip_until > skip_fish_until:
                             skip_fish_until = new_skip_until
@@ -3296,6 +3423,14 @@ def run_inland_lake_fishing(
                     approaching_fish = True
 
             plan = _plan_frame(frame, seg_res=seg_res)
+            if walk_tracker is not None:
+                walk_tracker.observe(
+                    frame,
+                    plan=plan,
+                    seg=seg_res,
+                    walking=patrol.walking,
+                    cam_px_per_deg=patrol.cam_px_per_deg,
+                )
             if debug_hud.is_active():
                 debug_hud.update_fishing(
                     mode="inland_lake",
@@ -3304,6 +3439,7 @@ def run_inland_lake_fishing(
                     detail=(
                         f"bearing={plan.bearing_deg:+.1f}° preview={plan.preview_bearing_deg:+.1f}° "
                         f"reach={int(plan.reach_px)}px {'RUN' if patrol.currently_sprinting else 'WALK'}"
+                        + (f" {walk_tracker.hud_text()}" if walk_tracker is not None else "")
                     ),
                     cast_no=counters.casts,
                     catches=counters.catches,
@@ -3321,6 +3457,8 @@ def run_inland_lake_fishing(
                     has_fish_candidate=approaching_fish or bool(castable),
                     enable_sprint=enable_sprint and counters.range_retry is None,
                 )
+            if walk_tracker is not None:
+                walk_tracker.note_step(step_status)
             if step_status == "moved":
                 skip_zones = shift_skip_zones(skip_zones, shift_dy=fwd_px, now=task_time.monotonic())
             elif step_status == "turned_around":
@@ -3392,6 +3530,7 @@ def run_inland_lake_fishing(
             stop_budget()
         patrol.close(adapter)
         adapter.release()
+        walk_report = walk_tracker.finish_report() if walk_tracker is not None else []
         finish_status = (
             "stopped"
             if runtime.stopped or counters.stop_reason in ("手动停止", "丢失白线")
@@ -3428,6 +3567,8 @@ def run_inland_lake_fishing(
             runtime.log(_summary("已停止"), after_stop=True)
         else:
             runtime.log(_summary("已完成"))
+        for line in walk_report:
+            runtime.log(line, after_stop=True)
 
 
 @agent_action("maapetit.inland_lake_fishing")
