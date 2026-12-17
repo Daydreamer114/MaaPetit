@@ -118,6 +118,9 @@ export function ResidentAssistModal({
     (pickupModeOption.caseName === 'hold' || pickupModeOption.caseName === 'step_forward')
       ? pickupModeOption.caseName
       : 'tap';
+  const rhythmAudioOption = useAppStore((state) => state.globalOptionValues.AssistRhythmAudio);
+  // AssistRhythmAudio defaults to on (default_case "Yes").
+  const rhythmAudio = rhythmAudioOption?.type === 'switch' ? rhythmAudioOption.value : true;
   const { enabled: assistEnabled, status: assistStatus, error: assistError } =
     useExplorationStore();
   const isPage = variant === 'page';
@@ -152,6 +155,13 @@ export function ResidentAssistModal({
     useAppStore.getState().setGlobalOptionValue('AssistPickupMode', {
       type: 'select',
       caseName: mode,
+    });
+  };
+
+  const handleToggleRhythmAudio = (next: boolean) => {
+    useAppStore.getState().setGlobalOptionValue('AssistRhythmAudio', {
+      type: 'switch',
+      value: next,
     });
   };
 
@@ -527,6 +537,31 @@ export function ResidentAssistModal({
                                   );
                                 })}
                               </div>
+                            )}
+                            {item.key === 'AssistRhythm' && (
+                              <label
+                                className="mt-2 flex w-fit max-w-full cursor-pointer items-start gap-2"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                <input
+                                  type="checkbox"
+                                  role="switch"
+                                  aria-label={t('residentAssist.features.AssistRhythmAudio.label')}
+                                  className="peer sr-only"
+                                  checked={rhythmAudio}
+                                  onChange={(event) => handleToggleRhythmAudio(event.target.checked)}
+                                />
+                                <SwitchTrack checked={rhythmAudio} compact />
+                                <span className="min-w-0 text-xs leading-4">
+                                  <span className="font-medium text-text-primary">
+                                    {t('residentAssist.features.AssistRhythmAudio.label')}
+                                  </span>
+                                  <span className="text-text-muted">
+                                    {' · '}
+                                    {t('residentAssist.features.AssistRhythmAudio.hint')}
+                                  </span>
+                                </span>
+                              </label>
                             )}
                           </div>
                         </div>

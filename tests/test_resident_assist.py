@@ -999,6 +999,21 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
             self.assertIn(node_key, exp_pipe)
             self.assertEqual(exp_pipe[node_key]["custom_action_param"], {"value": False})
 
+    def test_rhythm_audio_option_wired(self) -> None:
+        exp_opts = json.loads((ROOT / "tasks" / "Exploration.json").read_text(encoding="utf-8"))
+        exp_pipe = json.loads((ROOT / "resource" / "pipeline" / "exploration.json").read_text(encoding="utf-8"))
+        self.assertIn("AssistRhythmAudio", exp_opts["global_option"])
+        rhythm_setting = next(s for s in exp_opts["setting"] if s["name"] == "rhythm_assist")
+        self.assertEqual(rhythm_setting["option"], ["AssistRhythmAudio"])
+        option = exp_opts["option"]["AssistRhythmAudio"]
+        self.assertEqual(option["default_case"], "Yes")
+        values = {
+            case["name"]: case["pipeline_override"]["MaaPetit_Assist_Rhythm_Audio"]["custom_action_param"]["value"]
+            for case in option["cases"]
+        }
+        self.assertEqual(values, {"Yes": True, "No": False})
+        self.assertEqual(exp_pipe["MaaPetit_Assist_Rhythm_Audio"]["custom_action_param"], {"value": True})
+
     def test_swipe_controller_fast_ease_out_and_end_hold_suppresses_scrollrect_inertia(self) -> None:
         import math
 

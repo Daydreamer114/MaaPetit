@@ -71,7 +71,7 @@ export const agentExplorationFeatures = [
     key: 'AssistRhythm',
     category: 'activity' as ExplorationCategory,
     label: '自动节奏挑战',
-    description: '参加阿莱舞台「节奏挑战」时纯视觉识别主持人动作并按节拍自动按键，不依赖声音。',
+    description: '参加阿莱舞台「节奏挑战」时识别主持人动作并按节拍自动按键；默认音频识别，可改用视觉识别。',
     defaultValue: false,
   },
   {

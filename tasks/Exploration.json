@@ -6,7 +6,8 @@
     "AssistPickupAllowSnowball",
     "AssistPickupAllowOpen",
     "AssistPickupWhitelist",
-    "AssistPickupBlacklist"
+    "AssistPickupBlacklist",
+    "AssistRhythmAudio"
   ],
   "setting": [
     {
@@ -21,6 +22,15 @@
         "AssistPickupAllowOpen",
         "AssistPickupWhitelist",
         "AssistPickupBlacklist"
+      ],
+      "default_expand": false
+    },
+    {
+      "name": "rhythm_assist",
+      "label": "$setting.rhythm_assist.label",
+      "description": "$setting.rhythm_assist.description",
+      "option": [
+        "AssistRhythmAudio"
       ],
       "default_expand": false
     }
@@ -517,6 +527,36 @@
           "label": "$option.common.off",
           "pipeline_override": {
             "MaaPetit_Assist_Rhythm": {
+              "custom_action_param": {
+                "value": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AssistRhythmAudio": {
+      "type": "switch",
+      "label": "$option.AssistRhythmAudio.label",
+      "description": "$option.AssistRhythmAudio.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on_recommended",
+          "pipeline_override": {
+            "MaaPetit_Assist_Rhythm_Audio": {
+              "custom_action_param": {
+                "value": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_Assist_Rhythm_Audio": {
               "custom_action_param": {
                 "value": false
               }

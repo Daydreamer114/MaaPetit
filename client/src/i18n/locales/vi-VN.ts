@@ -2509,7 +2509,11 @@ export default {
       AssistRhythm: {
         label: 'Tự động thử thách nhịp điệu',
         shortLabel: 'Nhịp điệu',
-        hint: 'Đọc bằng hình ảnh các động tác Thử thách nhịp điệu ở Sân khấu Alai và phát lại A/W/D theo nhịp',
+        hint: 'Nhận diện các động tác Thử thách nhịp điệu ở Sân khấu Alai và phát lại A/W/D theo nhịp; mặc định nhận diện âm thanh, tắt công tắc bên dưới để dùng hình ảnh',
+      },
+      AssistRhythmAudio: {
+        label: 'Nhận diện âm thanh',
+        hint: 'Nghe âm thanh trò chơi, đừng tắt tiếng; tắt mục này để dùng nhận diện hình ảnh, độ chính xác có thể thấp hơn.',
       },
       AssistCooking: {
         label: 'Hỗ trợ nấu ăn',
