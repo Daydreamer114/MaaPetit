@@ -325,7 +325,7 @@
   "option.InlandLakeFishing_EarlyBrake.label": "提前刹车",
   "option.InlandLakeFishing_EarlyBrake.description": "按走路标定测得的速度、松手后的滑行距离和画面延迟提前松开 W，让角色正好停在鱼影进入抛竿范围处或直角拐点，必要时再小幅补走一下。每次刹车都会比对预测与实际停点，持续学习输入延迟，偏差异常的样本不计入。",
   "option.InlandLakeFishing_CornerPreturn.label": "弯道预转向",
-  "option.InlandLakeFishing_CornerPreturn.description": "过弯不再停下原地转身：在拐点前先向弯内转一部分，斜穿弯内后再转一次对准下一段白线，全程不松开 W。按直角弯、45° 弯、其他角度的弯以及步行/疾跑分别学习转向时机和第二次修正角；弯角读不准、偏离白线或同类弯连续失败时改回原地转向。需要同时开启镜头旋转标定。",
+  "option.InlandLakeFishing_CornerPreturn.description": "过弯不再停下原地转身：在拐点前先向弯内转一部分，斜穿弯内后再转一次对准下一段白线，全程不松开 W。按直角弯、45° 弯、其他角度的弯以及步行/疾跑分别学习转向时机和第二次修正角；弯角读不准、偏离白线或同类弯连续失败时改回原地转向；实际转角持续与镜头旋转标定不符时本次停用，并提示重新标定。需要同时开启镜头旋转标定。",
   "option.InlandLakeFishing_CornerPreturnAngles.label": "预转角度",
   "option.InlandLakeFishing_CornerPreturnAngles.description": "拐点前先转的角度，其余拐过之后再转；其他角度的弯按这两项换算。",
   "option.InlandLakeFishing_CornerPreturnAngles.input.preturn_deg_90.label": "直角弯先转（°）",

@@ -3152,6 +3152,16 @@ def _anticipation_store(runtime: Runtime) -> AnticipationStore | None:
     return AnticipationStore((width, height))
 
 
+def _reject_camera_yaw(patrol: _ContinuousLinePatrol, turn_ratio: float) -> None:
+    """Corner pre-turns keep turning the camera off the yaw profile: drop it for the session, as turns in place do.
+
+    The patrol then says so once after the step (`take_camera_yaw_notice`).
+    """
+    learner = patrol.camera_yaw_learner
+    if learner is not None:
+        learner.mark_mismatch(source="弯道预转向", turn_ratio=turn_ratio)
+
+
 def _anticipate_fish(
     look: PatrolAnticipation,
     castable: Sequence[FishShadow],
@@ -3506,6 +3516,7 @@ def run_inland_lake_fishing(
                 backend=seg_backend,
                 walk_model=lambda: patrol.walk_tracker,
                 yaw_model=lambda: patrol.camera_yaw,
+                on_yaw_mismatch=lambda turn_ratio: _reject_camera_yaw(patrol, turn_ratio),
                 store=_anticipation_store(runtime),
                 log=lambda text: runtime.log(text, detail=True),
             )

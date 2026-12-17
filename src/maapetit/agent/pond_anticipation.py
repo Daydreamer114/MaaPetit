@@ -9,10 +9,12 @@ act on where the character will be instead of where the frame shows it:
 - Sprint hold keeps sprinting past fish that will not come into cast range, or not yet.
 
 The walk model (走路标定, issue #768) gives the speed and how far the character slides after letting go; the camera
-yaw profile (镜头旋转标定, `navigation.camera_yaw`, issue #769) gives the mouse counts for a turn of the view. While either is switched off, uncalibrated or unsure, the
-strategies that need it leave the patrol to its usual behaviour. What is learned here is kept per game content size:
-the input latency on top of the measured frame age, the timing and second-turn corrections of pre-turns, and the
-margin sprint hold keeps before a fish.
+yaw profile (镜头旋转标定, `navigation.camera_yaw`, issue #769) gives the mouse counts for a turn of the view. While
+either is switched off, uncalibrated or unsure, the strategies that need it leave the patrol to its usual behaviour.
+Pre-turns also check the profile: when the camera keeps turning further or shorter than it says, they stop for the
+session and report it (`on_yaw_mismatch`). What is learned here is kept per game content size: the input latency on
+top of the measured frame age, the timing and second-turn corrections of pre-turns, and the margin sprint hold keeps
+before a fish.
 """
 from __future__ import annotations
 
@@ -51,7 +53,6 @@ Pace = Literal["keep", "walk"]
 
 GAITS: tuple[Gait, ...] = ("walk", "sprint")
 BEND_KINDS: tuple[BendKind, ...] = ("90", "45", "oblique")
-# Ground lengths straight ahead show `GROUND_FORESHORTENING` times as long on screen as across it (`camera_yaw`).
 
 # The game takes a while longer than the measured frame age to apply a key: the screenshot pipeline and the game's
 # own input lag. Learned per inference backend and gait from where the character actually stopped.
@@ -113,6 +114,17 @@ PRETURN_FAIL_BEARING_DEG: float = 58.0
 PRETURN_LEAD_MIN_S: float = -0.20
 PRETURN_LEAD_MAX_S: float = 0.30
 PRETURN_TURN_FIX_MAX_DEG: float = 25.0
+# Each pre-turn also checks the camera yaw profile: how far the camera turned (the bend, less what was left of it
+# after) over how far the profile said the counts sent would turn it. Over bends of `PRETURN_YAW_CHECK_MIN_DEG` or
+# more, a median of `PRETURN_YAW_MIN_SAMPLES` or more off by over `PRETURN_YAW_MISMATCH` means the profile no longer
+# fits (the in-game camera sensitivity changed, say): no more pre-turns this session, and none of this session's
+# pre-turn learning is kept. Wider than the profile's own check on turns in place (8%): these are read on the move.
+PRETURN_YAW_CHECK_MIN_DEG: float = 60.0
+PRETURN_YAW_MIN_SAMPLES: int = 6
+PRETURN_YAW_MISMATCH: float = 0.10
+# Pre-turn learning holds for the profile it was learned with: it starts over when the counts a degree differ by
+# more than this (refining the profile moves them by at most 1% a session).
+PRETURN_YAW_RECALIBRATED: float = 0.05
 # Keep sprinting toward a bend seen past the near look-ahead point only with room for a full pre-turn left at the
 # next frame plus this much.
 PRETURN_PACE_MARGIN_PX: float = 20.0
@@ -586,14 +598,17 @@ class PatrolAnticipation:
         backend: str = "",
         walk_model: Callable[[], WalkModel | None] = lambda: None,
         yaw_model: Callable[[], YawModel | None] = lambda: None,
+        on_yaw_mismatch: Callable[[float], None] | None = None,
         store: AnticipationStore | None = None,
         clock: Callable[[], float] = time.perf_counter,
         log: Callable[[str], None] | None = None,
     ) -> None:
+        """`on_yaw_mismatch(turn_ratio)`: pre-turns found the camera yaw profile off (camera turn over planned)."""
         self.options = options
         self._backend = str(backend or "default")
         self._walk_model = walk_model
         self._yaw_model = yaw_model
+        self._on_yaw_mismatch = on_yaw_mismatch
         self._store = store
         self._clock = clock
         self._log = log
@@ -602,12 +617,20 @@ class PatrolAnticipation:
         self._latency: dict[Gait, RobustSeries] = {
             g: RobustSeries(series.get(self._latency_key(g), ()), floor=0.04) for g in GAITS
         }
-        self._preturn_lead: dict[tuple[BendKind, Gait], RobustSeries] = {
-            (k, g): RobustSeries(series.get(f"preturn_lead/{k}/{g}", ()), floor=0.03) for k in BEND_KINDS for g in GAITS
+        self._preturn_lead, self._preturn_turn = _preturn_learning(series)
+        # Pre-turn learning as loaded and the profile's counts a degree it was learned with: what is saved again when
+        # this session's pre-turns find the profile off.
+        self._preturn_baseline: dict[str, list[float]] = {
+            k: [float(v) for v in vs] for k, vs in series.items() if k.startswith(("preturn_lead/", "preturn_turn/"))
         }
-        self._preturn_turn: dict[tuple[BendKind, Gait], RobustSeries] = {
-            (k, g): RobustSeries(series.get(f"preturn_turn/{k}/{g}", ()), floor=4.0) for k in BEND_KINDS for g in GAITS
-        }
+        learned_with = scalars.get("preturn_counts_per_deg")
+        self._preturn_counts_per_deg: float | None = (
+            float(learned_with) if learned_with is not None and 0.0 < learned_with < math.inf else None
+        )
+        self._preturn_baseline_counts_per_deg = self._preturn_counts_per_deg
+        self._yaw_profile_checked = False
+        self._yaw_ratios: list[float] = []
+        self.yaw_mismatch_ratio: float | None = None
         self._brake_error: dict[Gait, RobustSeries] = {
             g: RobustSeries(series.get(f"brake_error/{g}", ()), floor=25.0) for g in GAITS
         }
@@ -841,7 +864,12 @@ class PatrolAnticipation:
     # --- corner pre-turns ---------------------------------------------------------------------------------------
 
     def preturn_ready(self) -> bool:
-        return self.options.corner_preturn and self.yaw() is not None and self.walk() is not None
+        return (
+            self.options.corner_preturn
+            and self.yaw_mismatch_ratio is None
+            and self.yaw() is not None
+            and self.walk() is not None
+        )
 
     def reset_bend(self) -> None:
         self._bend_slopes = []
@@ -884,6 +912,7 @@ class PatrolAnticipation:
         Returns `(plan, lead_s, turn_fix_deg)`: the plan, how much earlier than the geometry it turns, and what it
         adds to the second turn.
         """
+        self._check_yaw_profile()
         key = (bend.kind, prediction.gait)
         lead_est = self._preturn_lead[key].estimate()
         lead = 0.0 if lead_est is None else max(PRETURN_LEAD_MIN_S, min(PRETURN_LEAD_MAX_S, lead_est))
@@ -966,6 +995,8 @@ class PatrolAnticipation:
         # Still turned short of the next leg (+), and off it toward the outside of the bend (+): turned too late.
         short = heading * side
         outside = offset * side
+        planned_deg = pending.plan.first_deg + pending.plan.second_deg
+        turn_ratio = (pending.bend.turn_deg - short) / planned_deg if planned_deg >= PRETURN_YAW_CHECK_MIN_DEG else None
         v_ground = pending.speed_px_s / GROUND_FORESHORTENING
         key = (kind, pending.gait)
         self._preturn_turn[key].add(pending.turn_fix_deg + short)
@@ -977,6 +1008,47 @@ class PatrolAnticipation:
         self.stats["preturn_abs_offset_px"] += int(round(abs(offset)))
         self.stats["preturn_abs_heading_deg"] += int(round(abs(heading)))
         self._finish_preturn(ok=True, note=f"过弯后偏角 {short:+.1f}°，偏外 {outside:+.0f}px")
+        if turn_ratio is not None:
+            self._note_turn_ratio(turn_ratio)
+
+    def _note_turn_ratio(self, ratio: float) -> None:
+        """How far a pre-turn turned the camera over how far the profile said: judge the profile on enough of them."""
+        if self.yaw_mismatch_ratio is not None or not 0.0 < ratio < math.inf:
+            return
+        self._yaw_ratios.append(float(ratio))
+        if len(self._yaw_ratios) < PRETURN_YAW_MIN_SAMPLES:
+            return
+        median = float(statistics.median(self._yaw_ratios))
+        if abs(median - 1.0) <= PRETURN_YAW_MISMATCH:
+            return
+        self.yaw_mismatch_ratio = median
+        self._note(
+            f"弯道预转向实测转角约为镜头旋转标定的 {median:.0%}（{len(self._yaw_ratios)} 次），"
+            "本次余下巡逻改回原地转向，本次预转向学到的时机与修正角不保存。"
+        )
+        if self._on_yaw_mismatch is not None:
+            self._on_yaw_mismatch(median)
+
+    def _check_yaw_profile(self) -> None:
+        """Before the first pre-turn of a session: start pre-turn learning over if the profile was replaced since."""
+        if self._yaw_profile_checked:
+            return
+        yaw = self.yaw()
+        if yaw is None:
+            return
+        self._yaw_profile_checked = True
+        current = abs(float(yaw.counts_for_deg(90.0))) / 90.0
+        if current <= 0.0:
+            return
+        learned_with, self._preturn_counts_per_deg = self._preturn_counts_per_deg, current
+        if learned_with is None or abs(current / learned_with - 1.0) <= PRETURN_YAW_RECALIBRATED:
+            return
+        self._preturn_lead, self._preturn_turn = _preturn_learning({})
+        self._preturn_baseline = {}
+        self._preturn_baseline_counts_per_deg = None
+        self._note(
+            f"镜头旋转标定已更换（每度 {learned_with:.2f} → {current:.2f} 计数），弯道预转向的时机与修正角重新学习。"
+        )
 
     def _finish_preturn(self, *, ok: bool, note: str) -> None:
         pending = self._pending_preturn
@@ -1031,7 +1103,10 @@ class PatrolAnticipation:
             )
         if self.options.corner_preturn:
             n = self.stats["preturns"]
-            parts.append(f"弯道预转向 {n} 次，失败 {self.stats['preturn_failures']} 次")
+            text = f"弯道预转向 {n} 次，失败 {self.stats['preturn_failures']} 次"
+            if self.yaw_mismatch_ratio is not None:
+                text += f"，实测转角约为镜头旋转标定的 {self.yaw_mismatch_ratio:.0%}，已停用"
+            parts.append(text)
         if self.options.sprint_hold:
             parts.append(
                 f"疾跑保持：提前退出无鱼可钓 {self.stats['sprint_early_exits']} 次、"
@@ -1045,15 +1120,36 @@ class PatrolAnticipation:
         series: dict[str, list[float]] = {}
         for gait, s in self._latency.items():
             series[self._latency_key(gait)] = s.values
-        for (kind, gait), s in self._preturn_lead.items():
-            series[f"preturn_lead/{kind}/{gait}"] = s.values
-        for (kind, gait), s in self._preturn_turn.items():
-            series[f"preturn_turn/{kind}/{gait}"] = s.values
+        learned_with = self._preturn_counts_per_deg
+        if self.yaw_mismatch_ratio is None:
+            for (kind, gait), s in self._preturn_lead.items():
+                series[f"preturn_lead/{kind}/{gait}"] = s.values
+            for (kind, gait), s in self._preturn_turn.items():
+                series[f"preturn_turn/{kind}/{gait}"] = s.values
+        else:
+            # Learned against a profile that did not fit: keep what there was before this session.
+            series.update(self._preturn_baseline)
+            learned_with = self._preturn_baseline_counts_per_deg
         for gait, s in self._brake_error.items():
             series[f"brake_error/{gait}"] = s.values
         scalars: dict[str, float] = {"sprint_margin_px": self.sprint_margin_px}
+        if learned_with is not None:
+            scalars["preturn_counts_per_deg"] = learned_with
         scalars.update({k: float(v) for k, v in self._totals.items()})
         return self._store.save(series, scalars)
+
+
+def _preturn_learning(
+    series: Mapping[str, Sequence[float]],
+) -> tuple[dict[tuple[BendKind, Gait], RobustSeries], dict[tuple[BendKind, Gait], RobustSeries]]:
+    """Pre-turn timing (s) and second-turn correction (deg) series by kind of bend and gait, from saved `series`."""
+    lead = {
+        (k, g): RobustSeries(series.get(f"preturn_lead/{k}/{g}", ()), floor=0.03) for k in BEND_KINDS for g in GAITS
+    }
+    turn = {
+        (k, g): RobustSeries(series.get(f"preturn_turn/{k}/{g}", ()), floor=4.0) for k in BEND_KINDS for g in GAITS
+    }
+    return lead, turn
 
 
 def _kind_zh(kind: BendKind) -> str:

@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from collections.abc import Callable
 from unittest.mock import patch
 
 import numpy as np
@@ -15,7 +16,7 @@ import numpy as np
 from maapetit.agent.action import inland_lake_fishing as ilf
 from maapetit.agent.coastal_vision import PLAYER_SCREEN_CENTER, FishShadow
 from maapetit.agent.inland_fishing_vision import is_ready_to_cast_inland
-from maapetit.agent.navigation.camera_yaw import GROUND_FORESHORTENING
+from maapetit.agent.navigation.camera_yaw import GROUND_FORESHORTENING, CameraYawProfile
 from maapetit.agent.navigation.line_contour import LineContour2DPlan, white_line_corner_ahead_px
 from maapetit.agent.pond_anticipation import (
     BRAKE_OUTCOME_TICKS,
@@ -27,6 +28,7 @@ from maapetit.agent.pond_anticipation import (
     PRETURN_FAIL_LIMIT,
     PRETURN_RATIO_45,
     PRETURN_RATIO_90,
+    PRETURN_YAW_MIN_SAMPLES,
     SPRINT_MARGIN_DOWN_PX,
     SPRINT_MARGIN_PRIOR_PX,
     SPRINT_MARGIN_UP_PX,
@@ -163,6 +165,7 @@ def _look(
     yaw: _FakeYaw | None = None,
     store: AnticipationStore | None = None,
     now: float = 10.0,
+    on_yaw_mismatch: Callable[[float], None] | None = None,
 ) -> tuple[PatrolAnticipation, list[float]]:
     clock = [now]
     look = PatrolAnticipation(
@@ -170,10 +173,29 @@ def _look(
         backend="cpu",
         walk_model=lambda: walk,
         yaw_model=lambda: yaw,
+        on_yaw_mismatch=on_yaw_mismatch,
         store=store,
         clock=lambda: clock[0],
     )
     return look, clock
+
+
+def _take_square_corners(look: PatrolAnticipation, *, scale: float, times: int, side: int = -1) -> list[float]:
+    """Pre-turn `times` square corners, the camera turning `scale` times what the profile says; the fixes used."""
+    look.begin_tick(fresh=True)
+    prediction = look.predict_stop("walk")
+    assert prediction is not None
+    bend = BendAhead(ahead_px=150.0, turn_deg=90.0, side=side, kind="90")
+    fixes: list[float] = []
+    for _ in range(times):
+        planned = look.plan_preturn(bend, prediction)
+        assert planned is not None
+        turns, lead, fix = planned
+        fixes.append(fix)
+        look.start_preturn(bend, turns, prediction, lead, fix)
+        left = bend.turn_deg - scale * (turns.first_deg + turns.second_deg)
+        look.observe_after_preturn(_straight_leg(0.0, left * side))
+    return fixes
 
 
 class _LookWalk(_CornerWalk):
@@ -725,6 +747,81 @@ class PondAnticipationPatrolTests(unittest.TestCase):
         blind, _ = _look(walk=None)
         self.assertEqual(ilf._anticipate_fish(blind, [aside], water_mask=None, sprinting=True), (True, None))
         self.assertEqual(ilf._anticipate_fish(blind, [], water_mask=None, sprinting=True), (False, None))
+
+    def test_pre_turns_turning_off_the_camera_yaw_profile_stop_for_the_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pond-1280x720.json"
+            walk, yaw = _FakeWalk(), _FakeYaw()
+            # 5% short of the profile: within what pre-turns put up with, the second turn learns to make up for it.
+            first, _ = _look(walk=walk, yaw=yaw, store=AnticipationStore((1280, 720), path=path))
+            fixes = _take_square_corners(first, scale=0.95, times=PRETURN_YAW_MIN_SAMPLES + 2)
+            self.assertTrue(first.preturn_ready())
+            self.assertIsNone(first.yaw_mismatch_ratio)
+            self.assertGreater(fixes[-1], 4.0)
+            self.assertTrue(first.save())
+            # The in-game sensitivity was lowered since: the camera turns 20% short of the profile.
+            reported: list[float] = []
+            second, _ = _look(
+                walk=walk, yaw=yaw, store=AnticipationStore((1280, 720), path=path), on_yaw_mismatch=reported.append
+            )
+            self.assertAlmostEqual(_take_square_corners(second, scale=0.8, times=1)[0], fixes[-1], places=3)
+            _take_square_corners(second, scale=0.8, times=PRETURN_YAW_MIN_SAMPLES - 2)
+            self.assertTrue(second.preturn_ready())
+            self.assertEqual(reported, [])
+            _take_square_corners(second, scale=0.8, times=3)
+            self.assertFalse(second.preturn_ready())
+            self.assertEqual(len(reported), 1)
+            self.assertAlmostEqual(reported[0], 0.8, places=6)
+            self.assertIn("实测转角约为镜头旋转标定的 80%，已停用", second.summary())
+            # Learned against a profile that did not fit: what there was before is kept.
+            self.assertTrue(second.save())
+            third, _ = _look(walk=walk, yaw=yaw, store=AnticipationStore((1280, 720), path=path))
+            self.assertAlmostEqual(_take_square_corners(third, scale=1.0, times=1)[0], fixes[-1], places=3)
+
+    def test_pre_turn_learning_starts_over_with_another_camera_yaw_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pond-1280x720.json"
+            walk = _FakeWalk()
+            first, _ = _look(walk=walk, yaw=_FakeYaw(), store=AnticipationStore((1280, 720), path=path))
+            learned = _take_square_corners(first, scale=0.95, times=4)[-1]
+            self.assertGreater(learned, 4.0)
+            self.assertTrue(first.save())
+            # Refined by a percent or two since: still the same profile.
+            refined = _FakeYaw()
+            refined.px_per_deg = 18.25 * 1.02
+            again, _ = _look(walk=walk, yaw=refined, store=AnticipationStore((1280, 720), path=path))
+            self.assertAlmostEqual(_take_square_corners(again, scale=1.0, times=1)[0], learned, places=3)
+            # Calibrated again after the sensitivity changed: what was learned with the old one is dropped.
+            recalibrated = _FakeYaw()
+            recalibrated.px_per_deg = 21.0
+            fresh, _ = _look(walk=walk, yaw=recalibrated, store=AnticipationStore((1280, 720), path=path))
+            self.assertEqual(_take_square_corners(fresh, scale=1.0, times=1), [0.0])
+            self.assertTrue(fresh.save())
+            with path.open(encoding="utf-8") as stream:
+                saved = json.load(stream)
+            self.assertAlmostEqual(saved["scalars"]["preturn_counts_per_deg"], 21.0, places=2)
+
+    def test_pre_turns_off_the_profile_drop_it_for_the_rest_of_the_patrol(self) -> None:
+        profile = CameraYawProfile(counts_per_deg=19.6, calibrated_counts_per_deg=19.6)
+        patrol = ilf._ContinuousLinePatrol(camera_move_fn=lambda _c, _dx, _dy=0: None, camera_yaw=profile)
+        walk = _FakeWalk()
+        look = PatrolAnticipation(
+            ALL_ON,
+            walk_model=lambda: walk,
+            yaw_model=lambda: patrol.camera_yaw,
+            on_yaw_mismatch=lambda turn_ratio: ilf._reject_camera_yaw(patrol, turn_ratio),
+            clock=lambda: 10.0,
+        )
+        self.assertTrue(look.preturn_ready())
+        _take_square_corners(look, scale=1.15, times=PRETURN_YAW_MIN_SAMPLES)
+        self.assertIsNone(patrol.camera_yaw)
+        self.assertFalse(look.preturn_ready())
+        notice = patrol.take_camera_yaw_notice()
+        assert notice is not None
+        self.assertIn("鱼塘巡逻的弯道预转向与镜头旋转标定不符（标定每度 19.6 计数，本次弯道预转向实测约每度 17.0 计数）", notice)
+        self.assertIsNone(patrol.take_camera_yaw_notice())
+        # Without a calibration there is no profile to drop.
+        ilf._reject_camera_yaw(ilf._ContinuousLinePatrol(camera_move_fn=lambda _c, _dx, _dy=0: None), 1.15)
 
     def test_learning_store_follows_the_game_view_size(self) -> None:
         def _runtime(size: object) -> SimpleNamespace:
