@@ -1,4 +1,5 @@
 //! Host integration and lifecycle for desktop and daemon.
+pub mod calibration_import;
 mod commands;
 pub mod integrity;
 pub mod single_instance;

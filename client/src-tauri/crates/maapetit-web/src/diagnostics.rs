@@ -60,6 +60,15 @@ pub(super) async fn logs(
     clean(state, request.confirmed, false).await
 }
 
+/// Where calibration lives in the data directory. Scanning and importing stay on the
+/// desktop: they read a folder picked on the host, and no client path is trusted here.
+pub(super) async fn calibration_layout() -> impl IntoResponse {
+    maapetit_core::calibration_import::layout()
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 /// Win32 input requires an unlocked interactive session.
 pub(super) async fn locked() -> Json<bool> {
     Json(maapetit_core::is_workstation_locked())

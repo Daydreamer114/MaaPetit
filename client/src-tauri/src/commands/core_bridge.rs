@@ -12,7 +12,8 @@ use maapetit_aggregator::{
 };
 use maapetit_config::{AppConfigState, ConfigRecoveryNotice, CredentialStatus};
 use maapetit_core::{
-    self as runtime, feedback, CacheCleanupResult, CleanupStats, ExportClientContext, StorageUsageReport,
+    self as runtime, calibration_import, feedback, CacheCleanupResult, CleanupStats,
+    ExportClientContext, StorageUsageReport,
 };
 use maapetit_maa::{
     emit_callback_event, emit_state_changed, AdbDevice, AgentConfig, AllInstanceStates,
@@ -146,6 +147,27 @@ pub fn reset_flick_calibration(
     confirmed: bool,
 ) -> Result<usize, String> {
     maapetit_maa::reset_flick_calibration(&state, &mode, confirmed)
+}
+
+#[tauri::command]
+pub async fn calibration_import_layout() -> Result<calibration_import::CalibrationLayout, String> {
+    calibration_import::layout().await
+}
+
+/// Desktop only: `root` is a folder the user picked on this machine.
+#[tauri::command]
+pub async fn calibration_import_scan(
+    root: String,
+) -> Result<calibration_import::ScanReport, String> {
+    calibration_import::scan(root).await
+}
+
+#[tauri::command]
+pub async fn calibration_import_apply(
+    state: State<'_, Arc<MaaState>>,
+    request: calibration_import::ImportRequest,
+) -> Result<calibration_import::ImportReport, String> {
+    calibration_import::import(Arc::clone(state.inner()), request).await
 }
 
 #[tauri::command]
