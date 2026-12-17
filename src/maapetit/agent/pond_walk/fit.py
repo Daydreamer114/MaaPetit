@@ -6,6 +6,9 @@ displacement between the two capture times must match it. The fit is a regulariz
 recent runs (the current model is the prior, so a parameter the runs say nothing about stays put), with Huber
 weights inside a run and whole runs left out when they disagree with the rest (blocked by an obstacle, a lag
 spike, a misread frame). The profile then moves only a bounded step toward the fit.
+
+A cruise speed measured on steady stretches (`fixed_speeds`, the calibration) is held where it is: the runs then
+only fit how the character starts and stops.
 """
 from __future__ import annotations
 
@@ -29,6 +32,8 @@ from maapetit.agent.pond_walk.model import (
 
 HUBER_K = 2.0
 _N_GAIT = len(GAIT_FIELDS)
+# Prior sigma of a parameter held fixed: the fit cannot move it.
+_FIXED_SIGMA = 1e-6
 
 
 @dataclass(frozen=True)
@@ -135,6 +140,10 @@ def prior_sigmas(params: MotionParams, scale: float = 1.0) -> npt.NDArray[np.flo
     return np.asarray(out, dtype=np.float64) * max(0.1, float(scale))
 
 
+def _speed_index(gait: Gait) -> int:
+    return 0 if gait == "walk" else _N_GAIT
+
+
 def _depends(run: WalkRun) -> npt.NDArray[np.bool_]:
     dep = np.zeros(2 * _N_GAIT + 2, dtype=bool)
     if "walk" in run.gaits:
@@ -162,6 +171,7 @@ class _Problem:
         self.mu = mu
         self.sig = sig
         self.deps = [_depends(run) for run in self.runs]
+        self.free = sig > 10.0 * _FIXED_SIGMA
         bounds = vector_bounds()
         self.lo = np.asarray([b[0] for b in bounds], dtype=np.float64)
         self.hi = np.asarray([b[1] for b in bounds], dtype=np.float64)
@@ -182,6 +192,8 @@ class _Problem:
         offsets = np.cumsum([0] + sizes)
         jac = np.zeros((int(offsets[-1]), theta.size), dtype=np.float64)
         for j in range(theta.size):
+            if not self.free[j]:
+                continue
             runs_j = [i for i, dep in enumerate(self.deps) if dep[j] and sizes[i] > 0]
             if not runs_j:
                 continue
@@ -237,14 +249,20 @@ def fit_motion_params(
     prior_scale: float = 1.0,
     iterations: int = 8,
     min_runs: int = 3,
+    fixed_speeds: Sequence[Gait] = (),
 ) -> FitResult:
-    """Fit the model to `runs` with `current` as the prior; leaves out runs that disagree with the rest."""
+    """Fit the model to `runs` with `current` as the prior; leaves out runs that disagree with the rest.
+
+    `fixed_speeds`: gaits whose cruise speed stays as in `current` (measured on steady stretches).
+    """
     usable_idx = [i for i, run in enumerate(runs) if run.fit_increments()]
     usable = [runs[i] for i in usable_idx]
     if len(usable) < min_runs:
         return FitResult(current, len(usable), 0, 0.0, False, "样本不足")
     mu = np.asarray(current.to_vector(), dtype=np.float64)
     sig = prior_sigmas(current, prior_scale)
+    for gait in fixed_speeds:
+        sig[_speed_index(gait)] = _FIXED_SIGMA
     first = _Problem(usable, mu, sig)
     theta1 = first.solve(mu, iterations)
     per_run = first.run_residuals(theta1)

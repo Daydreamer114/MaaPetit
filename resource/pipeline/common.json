@@ -349,7 +349,7 @@
     "custom_action": "maapetit.pond_walk_calibration",
     "custom_action_param": {
       "action": "calibrate",
-      "max_seconds": 150
+      "max_seconds": 300
     },
     "timeout": 900000
   },

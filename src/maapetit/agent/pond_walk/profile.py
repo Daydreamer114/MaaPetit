@@ -32,6 +32,8 @@ PITCH_TOP_DOWN = "top_down_limit"
 LATTICE_SCALE_TOLERANCE = 0.08
 _RECENT_MAX = 40
 _HISTORY_MAX = 12
+# Steady stretches kept per gait (the calibration's 10 and those since).
+_CRUISE_MAX = 20
 
 # Error categories, by where a start-to-stop run came from.
 CATEGORY_LABELS: dict[str, str] = {
@@ -40,7 +42,6 @@ CATEGORY_LABELS: dict[str, str] = {
     "shore": "靠岸",
     "return": "回线",
     "cast_stop": "抛竿停点",
-    "calibration": "标定试走",
 }
 
 
@@ -111,6 +112,33 @@ class ViewSignature:
         if scale_raw is not None and (scale is None or not 0.5 <= scale <= 2.0):
             return None
         return cls((width, height), pitch, (tile_x, tile_y), scale)
+
+
+def cruise_spread(speeds: list[float]) -> float | None:
+    """How much steady-stretch speeds disagree: their median absolute deviation over their median (0.02: 2%)."""
+    if len(speeds) < 2:
+        return None
+    mid = statistics.median(speeds)
+    if mid <= 0.0:
+        return None
+    return statistics.median(abs(v - mid) for v in speeds) / mid
+
+
+def _cruise_from_json(value: object) -> dict[str, list[tuple[float, float]]]:
+    out: dict[str, list[tuple[float, float]]] = {g: [] for g in GAITS}
+    if not isinstance(value, Mapping):
+        return out
+    for gait in GAITS:
+        items = value.get(gait)
+        if not isinstance(items, list):
+            continue
+        for item in items[-_CRUISE_MAX:]:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                continue
+            seconds, tiles = _number(item[0]), _number(item[1])
+            if seconds is not None and tiles is not None and 0.0 < seconds <= 30.0 and 0.0 < tiles <= 500.0:
+                out[gait].append((seconds, tiles))
+    return out
 
 
 def _count(value: object) -> int | None:
@@ -225,9 +253,21 @@ class PondWalkProfile:
     sessions: int = 0
     updated_at: str = ""
     history: list[dict[str, object]] = field(default_factory=list)
+    # Steady stretches of normal walking / sprinting per gait, `(seconds, tiles walked)`, oldest first: the
+    # cruise speeds (`cruise_speeds`) come from these.
+    cruise: dict[str, list[tuple[float, float]]] = field(default_factory=lambda: {g: [] for g in GAITS})
 
     def gait_confidence(self, gait: Gait) -> float:
         return float(self.confidence.get(gait, 0.0))
+
+    def add_cruise(self, gait: Gait, seconds: float, tiles: float) -> None:
+        samples = self.cruise.setdefault(gait, [])
+        samples.append((round(float(seconds), 4), round(float(tiles), 4)))
+        self.cruise[gait] = samples[-_CRUISE_MAX:]
+
+    def cruise_speeds(self, gait: Gait) -> list[float]:
+        """Speeds (tiles/s) of the kept steady stretches of `gait`, oldest first."""
+        return [tiles / seconds for seconds, tiles in self.cruise.get(gait, []) if seconds > 0.0]
 
     def stat(self, category: str) -> ErrorStat:
         return self.errors.setdefault(category, ErrorStat())
@@ -255,6 +295,7 @@ class PondWalkProfile:
             "sessions": int(self.sessions),
             "updated_at": self.updated_at,
             "history": list(self.history),
+            "cruise": {g: [[s, t] for s, t in self.cruise.get(g, [])] for g in GAITS},
         }
 
     @classmethod
@@ -308,6 +349,7 @@ class PondWalkProfile:
             history=[dict(h) for h in history if isinstance(h, Mapping)][-_HISTORY_MAX:]
             if isinstance(history, list)
             else [],
+            cruise=_cruise_from_json(data.get("cruise")),
         )
         return (profile, "")
 
@@ -418,6 +460,7 @@ __all__ = [
     "PondWalkProfileStore",
     "ViewSignature",
     "clear_all_profiles",
+    "cruise_spread",
     "list_profile_paths",
     "pond_walk_directory",
     "profile_path",

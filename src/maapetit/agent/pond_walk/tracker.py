@@ -4,10 +4,15 @@ The patrol tells the tracker when keys go down and up, when the camera turns and
 tracker measures how far the ground moved between consecutive frames and keeps everything else to itself. It
 never presses a key or moves the camera, so with the tracker attached the patrol acts exactly as without it.
 
-Learning works on start-to-stop runs (`fit.WalkRun`): every key press from rest to the next rest, whatever
-started it (patrol, corner taps, the shore approach and the walk back to the line, the stop before a cast,
-calibration trials). Each closed run is first scored against the current model (the error statistics), then
-joins a window of recent runs that the model is refit to every few runs, moving a bounded step at a time.
+Cruise speeds come from steady stretches: frames taken while only `W` has been held for a while, in one gait
+(normal walking, normal sprinting). Their ground shifts over the stretch give the speed; the median of the kept
+stretches sets the gait's cruise speed (the calibration task collects 10 of each, of different lengths).
+
+How the character starts and stops is learned from start-to-stop runs (`fit.WalkRun`): every key press from rest
+to the next rest, whatever started it (patrol, corner taps, the shore approach and the walk back to the line, the
+stop before a cast). Each closed run is first scored against the current model (the error statistics), then
+joins a window of recent runs that the model is refit to every few runs, moving a bounded step at a time; a
+cruise speed set by steady stretches stays as it is.
 
 Times are `time.perf_counter()` seconds (the clock is injectable for tests); distances returned to callers
 are 1280x720 screen px along the camera's forward axis (the screen's vertical) unless stated otherwise.
@@ -23,6 +28,7 @@ from dataclasses import dataclass, field
 import functools
 import math
 from pathlib import Path
+import statistics
 import time
 from typing import Any, Literal, TypeVar, cast
 
@@ -31,6 +37,7 @@ from maapetit.agent.inland_ai import InlandSegResult
 from maapetit.agent.navigation.line_contour import LineContour2DPlan
 from maapetit.agent.pond_walk.fit import FitResult, Increment, WalkRun, blend_params, fit_motion_params, relative_error
 from maapetit.agent.pond_walk.model import (
+    GAIT_BOUNDS,
     GAITS,
     Gait,
     GaitSwitch,
@@ -40,6 +47,7 @@ from maapetit.agent.pond_walk.model import (
     Press,
     describe_gait,
     hold_distance,
+    with_gait,
 )
 from maapetit.agent.pond_walk.position import GridPositionEstimator, LineReading, PositionEstimate
 from maapetit.agent.pond_walk.profile import (
@@ -48,9 +56,13 @@ from maapetit.agent.pond_walk.profile import (
     PondWalkProfile,
     PondWalkProfileStore,
     ViewSignature,
+    cruise_spread,
 )
 from maapetit.agent.pond_walk.report import (
+    GAIT_LABELS,
     confidence_text,
+    cruise_sample_line,
+    cruise_text,
     error_lines,
     flag_text,
     release_line,
@@ -111,10 +123,33 @@ CORNER_CATEGORY_TILES = 2.7
 DIRECTION_CHANGE_DEG = 10.0
 # The sprint glow may take a moment to follow a `Shift` tap: a reading this soon after a toggle is not news.
 SPRINT_READ_GRACE_S = 0.6
+# Steady stretches (cruise speeds). A pair of frames is part of one once only `W` has been held for the start lag,
+# the ramp and a turn first with some margin (at least `CRUISE_SETTLE_S`), and the gait has not changed for
+# `CRUISE_SWITCH_SETTLE_S` (the ramp between gaits, and a glow reading after the toggle has had its say).
+# Consecutive such pairs make a stretch: it is taken once it reaches its length (`cruise_window_s`, else
+# `CRUISE_MAX_S`), or when it ends after at least `CRUISE_MIN_S`.
+CRUISE_SETTLE_S = 0.5
+CRUISE_SETTLE_MARGIN_S = 0.15
+CRUISE_SWITCH_SETTLE_S = SPRINT_READ_GRACE_S + 0.05
+CRUISE_MIN_S = 0.5
+CRUISE_MAX_S = 2.0
+CRUISE_MIN_PAIRS = 2
+# A camera turn between two frames past this keeps the pair out (the patrol's steering on a straight stays under).
+CRUISE_MAX_TURN_DEG = 4.0
+CRUISE_MAX_TURN_PX_UNKNOWN_PPD = 30.0
+# Stretches kept before a gait's cruise speed is their median, and for its confidence in full; the spread of
+# their speeds (median deviation over the median) the confidence allows in full, and over which it drops to 0.
+CRUISE_MIN_SAMPLES = 3
+CRUISE_FULL_SAMPLES = 10
+CRUISE_SPREAD_FREE = 0.03
+CRUISE_SPREAD_SPAN = 0.12
 # Longest wait `settle_wait_s` asks for (a sprint glide is about 0.2 s).
 MAX_SETTLE_WAIT_S = 0.4
 # Run flags that keep a run out of the error statistics and the fit.
 _UNCLEAN_FLAGS = frozenset({"timeline", "gait", "direction", "pause", "external", "blocked"})
+# Run flags that keep its frames out of steady stretches (keys unknown, held up, or the camera's turns unknown).
+_CRUISE_SPOILERS = frozenset({"timeline", "blocked", "external"})
+_FORWARD_ONLY = frozenset({"forward"})
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -162,6 +197,16 @@ def _wrap180(deg: float) -> float:
     return (float(deg) + 180.0) % 360.0 - 180.0
 
 
+def _with_cruise_speeds(params: MotionParams, profile: PondWalkProfile, gaits: Iterable[Gait]) -> MotionParams:
+    """`params` with the cruise speed of each of `gaits` that has enough steady stretches set to their median."""
+    lo, hi = GAIT_BOUNDS["speed"]
+    for gait in gaits:
+        speeds = profile.cruise_speeds(gait)
+        if len(speeds) >= CRUISE_MIN_SAMPLES:
+            params = with_gait(params, gait, speed=min(hi, max(lo, statistics.median(speeds))))
+    return params
+
+
 @dataclass
 class _PressRec:
     t_down: float
@@ -193,6 +238,17 @@ class _Run:
             return self.gait0
         return max(self.switches, key=lambda s: s.t).gait
 
+    def gait_at(self, t: float) -> Gait:
+        gait = self.gait0
+        for switch in sorted(self.switches, key=lambda s: s.t):
+            if switch.t > t:
+                break
+            gait = switch.gait
+        return gait
+
+    def switched_between(self, t_a: float, t_b: float) -> bool:
+        return any(t_a < s.t <= t_b for s in self.switches)
+
     def presses_rel(self, *, release_at: float | None = None) -> tuple[Press, ...]:
         out: list[Press] = []
         for p in self.presses:
@@ -222,6 +278,20 @@ class _Run:
     @property
     def held(self) -> bool:
         return any(p.t_up is None for p in self.presses)
+
+
+@dataclass
+class _CruiseWindow:
+    """A steady stretch in progress: frames `t0`..`t1` of `run`, `tiles` walked forward over `pairs` frame pairs."""
+
+    gait: Gait
+    run: _Run
+    t0: float
+    t1: float
+    target_s: float
+    tiles: float = 0.0
+    pairs: int = 0
+    complete: bool = False
 
 
 @dataclass
@@ -259,6 +329,9 @@ class _SessionCounts:
     learnable: int = 0
     outliers: int = 0
     fits: int = 0
+    # Steady stretches taken, and ones long enough but dropped (keys or gait reading off, or a speed out of range).
+    cruise: int = 0
+    cruise_dropped: int = 0
 
 
 class PondWalkTracker:
@@ -297,6 +370,8 @@ class PondWalkTracker:
         self.position = GridPositionEstimator()
         self._ppd: float | None = self.profile.cam_px_per_deg
         self._held: set[str] = set()
+        # When the set of held movement keys changed, and to what (for steady stretches).
+        self._key_log: deque[tuple[float, frozenset[str]]] = deque(maxlen=64)
         self._gait: Gait = "walk"
         self._facing: float | None = None
         self._run: _Run | None = None
@@ -310,7 +385,6 @@ class PondWalkTracker:
         self._chain_broken = True
         self._external: str | None = None
         self._last_reading: LineReading | None = None
-        self._context: str | None = None
         self._buffer: deque[WalkRun] = deque(maxlen=RUN_BUFFER)
         self._new_runs = 0
         self._last_fit: FitResult | None = None
@@ -321,6 +395,11 @@ class PondWalkTracker:
         self.session_release_errors: dict[str, ErrorStat] = {}
         self.last_frame_captured_at: float | None = None
         self._last_toggle_at = -math.inf
+        # Steady stretches: the one in progress, the length the next one is taken at (`None`: `CRUISE_MAX_S`; the
+        # calibration varies it), and those taken this session.
+        self._cruise: _CruiseWindow | None = None
+        self.cruise_window_s: float | None = None
+        self._session_cruise: list[tuple[Gait, float, float]] = []
         self._update_confidence()
 
     # -- factory --------------------------------------------------------------------------------------
@@ -391,8 +470,15 @@ class PondWalkTracker:
         conf = self.gait_confidence("walk")
         if conf < READY_CONFIDENCE:
             runs = int(self.profile.runs.get("walk", 0))
-            return f"步行模型置信度不足（{conf:.2f} < {READY_CONFIDENCE:.2f}，已学 {runs} 段起停）"
+            steady = len(self.profile.cruise_speeds("walk"))
+            return (
+                f"步行模型置信度不足（{conf:.2f} < {READY_CONFIDENCE:.2f}，匀速标定 {steady} 段，已学 {runs} 段起停）"
+            )
         return None
+
+    def cruise_count(self, gait: Gait) -> int:
+        """Steady stretches of `gait` taken this session."""
+        return sum(1 for g, _, _ in self._session_cruise if g == gait)
 
     @property
     def position_trusted(self) -> bool:
@@ -489,6 +575,7 @@ class PondWalkTracker:
                 return
             was_idle = not self._held
             self._held.update(new)
+            self._key_log.append((now, frozenset(self._held)))
             if was_idle:
                 self._on_press(_direction(keys), now, category)
         else:
@@ -496,12 +583,21 @@ class PondWalkTracker:
             if not gone:
                 return
             self._held.difference_update(gone)
+            self._key_log.append((now, frozenset(self._held)))
             if not self._held:
                 self._on_release(now, forward="forward" in gone)
 
+    def _keys_at(self, t: float) -> tuple[float, frozenset[str]]:
+        """The movement keys held at `t`, and since when."""
+        since: float = -math.inf
+        keys: frozenset[str] = frozenset()
+        for t_change, held in self._key_log:
+            if t_change > t:
+                break
+            since, keys = t_change, held
+        return since, keys
+
     def _press_category(self, category: str | None) -> str:
-        if self._context is not None:
-            return self._context
         if category is not None:
             return category
         reading = self._last_reading
@@ -624,10 +720,6 @@ class PondWalkTracker:
             elif abs(dx) > 8.0:
                 self._facing = None
 
-    def set_context(self, category: str | None) -> None:
-        """Runs started while a context is set get that category (the calibration task's trials)."""
-        self._context = category
-
     @_guarded(None)
     def set_run_category(self, category: str) -> None:
         """Re-label the run in progress (the stop before a cast, known only once the fish is confirmed)."""
@@ -696,6 +788,7 @@ class PondWalkTracker:
         """Something the tracker cannot follow starts (fishing: the aim may turn the camera)."""
         if self._pending is not None:
             self._flush_pending()
+        self._end_cruise()
         self._external = tag
         if self._run is not None:
             self._run.flags.add("external")
@@ -721,6 +814,7 @@ class PondWalkTracker:
     @_guarded(None)
     def note_blocked(self) -> None:
         """The character is held up (pushing against the shore air-wall): the run says nothing of its speed."""
+        self._cruise = None
         if self._run is not None:
             self._run.flags.add("blocked")
 
@@ -824,6 +918,9 @@ class PondWalkTracker:
         session_t: float | None,
     ) -> None:
         self.counts.frames += 1
+        if self._cruise is not None and self._cruise.complete:
+            # Taken now, once the gait reading of its last frame is in.
+            self._end_cruise()
         water = seg.water_mask if (seg is not None and seg.water_px >= 2000) else None
         prep = prepare_frame(frame, water)
         prev = self._last
@@ -898,6 +995,8 @@ class PondWalkTracker:
                     run.gaps += 1
                 if paused:
                     run.flags.add("pause")
+            steady = measured and time_known and prev.time_known and not paused and self._small_turn(turn_px)
+            self._cruise_pair(prev.t, t, forward, steady=steady)
         if measured:
             self.counts.measured += 1
         elif prev is not None and not self._chain_broken:
@@ -933,11 +1032,101 @@ class PondWalkTracker:
         """Moving by the model, or seen still going past the model's stop (`OVERRUN_PX`)."""
         return run.overrun_since is not None or self._model_moving(run, t)
 
+    # -- steady stretches -----------------------------------------------------------------------------
+    def _small_turn(self, turn_px: float) -> bool:
+        if self._ppd is not None and self._ppd > 0:
+            return abs(turn_px) / self._ppd <= CRUISE_MAX_TURN_DEG
+        return abs(turn_px) <= CRUISE_MAX_TURN_PX_UNKNOWN_PPD
+
+    def _cruise_gait(self, t_a: float, t_b: float) -> Gait | None:
+        """The gait the character cruised in from frame `t_a` to frame `t_b`, or `None` if it may not have."""
+        run = self._run
+        if run is None or self._external is not None or t_a < run.origin - 1e-6 or run.flags & _CRUISE_SPOILERS:
+            return None
+        since, keys = self._keys_at(t_b)
+        if keys != _FORWARD_ONLY:
+            return None
+        if run.switched_between(t_a - CRUISE_SWITCH_SETTLE_S, t_b):
+            return None
+        gait = run.gait_at(t_a)
+        g = self.params.gait(gait)
+        settle = max(
+            CRUISE_SETTLE_S, g.start_lag_s + g.accel_s + self.params.turn_s_per_180 + CRUISE_SETTLE_MARGIN_S
+        )
+        return gait if since <= t_a - settle else None
+
+    def _cruise_pair(self, t_a: float, t_b: float, forward: float, *, steady: bool) -> None:
+        """Add the frame pair `t_a`..`t_b` (`forward` tiles) to the steady stretch, or end the stretch."""
+        gait = self._cruise_gait(t_a, t_b) if steady else None
+        window = self._cruise
+        if window is not None and (gait != window.gait or window.run is not self._run or abs(t_a - window.t1) > 1e-6):
+            self._end_cruise()
+            window = None
+        if gait is None or self._run is None:
+            return
+        if window is None:
+            target = CRUISE_MAX_S if self.cruise_window_s is None else float(self.cruise_window_s)
+            window = self._cruise = _CruiseWindow(gait, self._run, t_a, t_a, max(CRUISE_MIN_S, target))
+        window.t1 = t_b
+        window.tiles += forward
+        window.pairs += 1
+        if window.t1 - window.t0 >= window.target_s - 1e-6:
+            window.complete = True
+
+    def _end_cruise(self) -> None:
+        """Take the steady stretch in progress if it is long enough, and still clean now that later readings are in."""
+        window, self._cruise = self._cruise, None
+        if window is None:
+            return
+        seconds = window.t1 - window.t0
+        if seconds < CRUISE_MIN_S - 1e-6 or window.pairs < CRUISE_MIN_PAIRS:
+            return
+        run = window.run
+        lo, hi = GAIT_BOUNDS["speed"]
+        speed = window.tiles / seconds
+        if run.flags & _CRUISE_SPOILERS or run.switched_between(window.t0 - CRUISE_SWITCH_SETTLE_S, window.t1):
+            self.counts.cruise_dropped += 1
+            self._log(f"{GAIT_LABELS[window.gait]}匀速段作废（{seconds:.2f}s）：按键或步态读数与这段不符。")
+            return
+        if not lo <= speed <= hi:
+            self.counts.cruise_dropped += 1
+            self._log(
+                f"{GAIT_LABELS[window.gait]}匀速段作废（{seconds:.2f}s）：速度 {speed * self.px_per_tile:.0f}px/s 不合理。"
+            )
+            return
+        self.profile.add_cruise(window.gait, seconds, window.tiles)
+        self._session_cruise.append((window.gait, seconds, window.tiles))
+        self.counts.cruise += 1
+        self._apply_cruise(window.gait)
+        speeds = self.profile.cruise_speeds(window.gait)
+        self._log(
+            cruise_sample_line(
+                self.cruise_count(window.gait),
+                window.gait,
+                seconds=seconds,
+                tiles=window.tiles,
+                pairs=window.pairs,
+                px_per_tile=self.px_per_tile,
+                kept=len(speeds),
+                median_speed=statistics.median(speeds) if speeds else None,
+                in_use=len(speeds) >= CRUISE_MIN_SAMPLES,
+            )
+        )
+        self._update_confidence()
+
+    def _apply_cruise(self, gait: Gait) -> None:
+        self.params = _with_cruise_speeds(self.params, self.profile, (gait,))
+        self.profile.params = self.params
+
+    def _fixed_speeds(self, profile: PondWalkProfile) -> list[Gait]:
+        return [g for g in GAITS if len(profile.cruise_speeds(g)) >= CRUISE_MIN_SAMPLES]
+
     def _close_run(self, *, settled: bool, rest_at: float | None = None) -> None:
         """End the run; `rest_at`: when a frame showed the character still, if later than the model's stop."""
         run = self._run
         if run is None:
             return
+        self._end_cruise()
         self._run = None
         trace = run.trace(self.params)
         end = trace.motion_end if trace.motion_end is not None else 0.0
@@ -1053,7 +1242,9 @@ class PondWalkTracker:
             return
         total = sum(int(v) for v in self.profile.runs.values())
         fresh = (not self.profile_loaded and total < 3 * REFIT_EVERY_RUNS) or self.mode == "calibration"
-        result = fit_motion_params(runs, self.params, prior_scale=2.5 if fresh else 1.0)
+        result = fit_motion_params(
+            runs, self.params, prior_scale=2.5 if fresh else 1.0, fixed_speeds=self._fixed_speeds(self.profile)
+        )
         self.counts.fits += 1
         self._last_fit = result
         if result.outlier_indices:
@@ -1081,17 +1272,31 @@ class PondWalkTracker:
         )
 
     def _update_confidence(self) -> None:
+        """Per gait, the better of: steady stretches (how many, how well their speeds agree), and start-to-stop runs
+        (how many learned, how far off the model was on the latest)."""
         for gait in GAITS:
-            runs = int(self.profile.runs.get(gait, 0))
-            coverage = min(1.0, runs / FULL_COVERAGE_RUNS)
-            stat = self.profile.errors.get(f"gait:{gait}")
-            med = stat.median_rel(last=CONFIDENCE_WINDOW) if stat is not None else None
-            if med is None:
-                # Learned from, but never scored against a whole start-to-stop run yet.
-                quality = 0.4 if runs else 0.0
-            else:
-                quality = max(0.0, min(1.0, 1.0 - max(0.0, med - CONFIDENCE_ERR_FREE) / CONFIDENCE_ERR_SPAN))
-            self.profile.confidence[gait] = round(coverage * quality, 3)
+            self.profile.confidence[gait] = round(max(self._cruise_confidence(gait), self._run_confidence(gait)), 3)
+
+    def _cruise_confidence(self, gait: Gait) -> float:
+        speeds = self.profile.cruise_speeds(gait)
+        spread = cruise_spread(speeds)
+        if spread is None or len(speeds) < CRUISE_MIN_SAMPLES:
+            return 0.0
+        coverage = min(1.0, len(speeds) / CRUISE_FULL_SAMPLES)
+        quality = max(0.0, min(1.0, 1.0 - max(0.0, spread - CRUISE_SPREAD_FREE) / CRUISE_SPREAD_SPAN))
+        return coverage * quality
+
+    def _run_confidence(self, gait: Gait) -> float:
+        runs = int(self.profile.runs.get(gait, 0))
+        coverage = min(1.0, runs / FULL_COVERAGE_RUNS)
+        stat = self.profile.errors.get(f"gait:{gait}")
+        med = stat.median_rel(last=CONFIDENCE_WINDOW) if stat is not None else None
+        if med is None:
+            # Learned from, but never scored against a whole start-to-stop run yet.
+            quality = 0.4 if runs else 0.0
+        else:
+            quality = max(0.0, min(1.0, 1.0 - max(0.0, med - CONFIDENCE_ERR_FREE) / CONFIDENCE_ERR_SPAN))
+        return coverage * quality
 
     def _check_lattice(self) -> None:
         scale = self.position.lattice_scale
@@ -1175,7 +1380,8 @@ class PondWalkTracker:
             runs = sum(int(v) for v in self.profile.runs.values())
             state = (
                 f"沿用已保存的档案（步行置信度 {self.gait_confidence('walk'):.2f}、"
-                f"奔跑 {self.gait_confidence('sprint'):.2f}，已学 {runs} 段起停）"
+                f"奔跑 {self.gait_confidence('sprint'):.2f}；匀速标定 步行 {len(self.profile.cruise_speeds('walk'))} 段、"
+                f"奔跑 {len(self.profile.cruise_speeds('sprint'))} 段，已学 {runs} 段起停）"
             )
         else:
             state = f"{self.profile_note or '还没有走路标定档案'}，从默认模型开始"
@@ -1199,9 +1405,20 @@ class PondWalkTracker:
         alias = ""
         if c.ambiguous or c.realigned:
             alias = f"（其中地砖纹理重复、按预测取整格 {c.ambiguous} 次，按画面纠正整格 {c.realigned} 次）"
+        session: dict[str, list[tuple[float, float]]] = {g: [] for g in GAITS}
+        for gait, seconds, tiles in self._session_cruise:
+            session[gait].append((seconds, tiles))
+        dropped = f"，作废 {c.cruise_dropped} 段" if c.cruise_dropped else ""
         lines = [
             f"走路标定（实验性）本次：处理 {c.frames} 帧，地面位移测出 {c.measured} 次{alias}、未测出 {c.unmeasured} 次；"
             f"起停 {c.runs} 段，其中可学习 {c.learnable} 段，剔除异常 {c.outliers} 段，模型更新 {c.fits} 次。",
+            f"本次匀速段：{cruise_text(session, px_per_tile=self.px_per_tile)}{dropped}。",
+        ]
+        if any(len(self.profile.cruise.get(g, [])) != len(session[g]) for g in GAITS):
+            lines.append(
+                f"档案里的匀速段（取中位数作匀速）：{cruise_text(self.profile.cruise, px_per_tile=self.px_per_tile)}。"
+            )
+        lines += [
             f"步行：{describe_gait(self.params.walk, px_per_tile=self.px_per_tile)}。",
             f"奔跑：{describe_gait(self.params.sprint, px_per_tile=self.px_per_tile)}。",
             f"置信度：{confidence_text(self.profile.confidence, ready=READY_CONFIDENCE)}。",
@@ -1238,11 +1455,12 @@ class PondWalkTracker:
         there was nothing worth saving."""
         if self._pending is not None:
             self._flush_pending()
+        self._end_cruise()
         if self._run is not None and not self._run.held:
             self._close_run(settled=False)
         if self._new_runs > 0 and len(self._buffer) >= 3:
             self._refit()
-        if self.counts.learnable == 0 and not self.profile_loaded:
+        if self.counts.learnable == 0 and not self._session_cruise and not self.profile_loaded:
             return (None, None)
         if self.mismatch_reason is not None:
             self._rebuild_for_new_view()
@@ -1257,6 +1475,7 @@ class PondWalkTracker:
                 "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "mode": self.mode,
                 "runs": self.counts.learnable,
+                "cruise": {g: self.cruise_count(g) for g in GAITS},
                 "outliers": self.counts.outliers,
                 "walk_px_s": round(self.params.walk.speed * self.px_per_tile, 1),
                 "sprint_px_s": round(self.params.sprint.speed * self.px_per_tile, 1),
@@ -1272,10 +1491,12 @@ class PondWalkTracker:
     def _rebuild_for_new_view(self) -> None:
         """The view changed: start the profile over from this session's runs alone."""
         fresh = PondWalkProfile(view=self.view)
+        for gait, seconds, tiles in self._session_cruise:
+            fresh.add_cruise(gait, seconds, tiles)
         runs = list(self._buffer)
-        params = MotionParams()
+        params = _with_cruise_speeds(MotionParams(), fresh, GAITS)
         if len(runs) >= 3:
-            result = fit_motion_params(runs, params, prior_scale=2.5)
+            result = fit_motion_params(runs, params, prior_scale=2.5, fixed_speeds=self._fixed_speeds(fresh))
             if result.ok:
                 params = result.params
         fresh.params = params

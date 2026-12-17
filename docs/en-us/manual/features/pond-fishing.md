@@ -152,7 +152,7 @@ The task stops when reaching the target catch count or custom stop limit, when t
 | **White-Line Patrol Model** | `4-Class Multi-Lighting v7 (Default, 480×288)` | Choose the local AI model for white-line and water segmentation: defaults to the 4-class multi-lighting v7 model (enhanced for winter snow, warm sunset, pale sandy soil, night corners, and false-positive rejection), or switch back to 4-class v6 (`480×288`) or lightweight 3-class classic v4 (`320×192` with classic white-line fusion) for lower CPU overhead or patrol comparison. |
 | **Route Dead-End Behavior** | `Turn 180° and patrol back and forth (Recommended)` | Controls what happens at the end of an open line (180° turnaround or stop cleanly). Closed loops naturally follow corners forever and ignore this setting. |
 | **Auto-Sprint on Patrol** | `On` | When enabled, automatically presses `Shift` to sprint on straight white-line stretches and slows down for corners, dead ends, or fish shadows; turn off to walk normally throughout the patrol. |
-| **Walk Model (Experimental)** | `Off` | When on, measures how far each start-to-stop actually goes while patrolling, keeps learning the walk and sprint model, and estimates the character's tile position along the white line; it only observes and does not change patrolling, corners or casting. See [Walk Model (Experimental)](#walk-model-experimental). |
+| **Walk Model (Experimental)** | `Off` | When on, measures the cruise speed on straights and how far each start-to-stop actually goes while patrolling, keeps learning the walk and sprint model, and estimates the character's tile position along the white line; it only observes and does not change patrolling, corners or casting. See [Walk Model (Experimental)](#walk-model-experimental). |
 | **In-game Daylight (Sunrise / Sunset)** | `07:00` / `16:00` | Enter the sunrise/sunset from Weather Clock → Daylight (server time UTC+8). Keep default if unchanged; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | **Auto-Eat Food at 0 Stamina** | `On (Recommended)` | Presses `Z` to eat quick-bar food at 0 stamina; stops safely when no food remains. |
 | **Log Caught Fish Names** | `On (Recommended)` | Recognizes caught species names and rarity and writes them to the dedicated Pond Fishing report. |
@@ -169,14 +169,18 @@ Pond Auto-Fishing relies primarily on local AI semantic segmentation for water a
 
 ### Walk Model (Experimental)
 
-**Walk Model (Experimental)** is off by default. When on, every time the pond patrol starts from standing and stops again, it measures how far the character actually went from how the ground moved between frames, compares that with the current walk model, and keeps refining the start delay, acceleration, cruise speed and glide after release for walking and sprinting. Patrolling along the line, short steps up to a corner, the walk to the shore, the walk back to the line and the stop before a cast all feed the learning; an occasional run blocked by the shore air-wall or measured badly is left out so it cannot skew the model.
+**Walk Model (Experimental)** is off by default. When on, the pond patrol measures how far the character actually went from how the ground moved between frames, and learns the walk and sprint model from it:
+
+- Cruise speed: a stretch walked with only W held, in one gait, once the character has settled (after starting, or after switching between walking and sprinting, it waits a moment first); the distance over the time is that stretch's speed. The latest 20 stretches of each gait are kept, and the median of their speeds is the cruise speed.
+- Starting and stopping: every start from standing to the next stop is one run, compared with the current model's prediction to keep refining the start delay, acceleration and glide after release; once stretches have set the cruise speed, runs no longer change it. Patrolling along the line, short steps up to a corner, the walk to the shore, the walk back to the line and the stop before a cast all feed the learning; an occasional run blocked by the shore air-wall or measured badly is left out so it cannot skew the model.
 
 Floor tiles repeat every tile, so ground that moved exactly one tile looks the same as ground that did not move. The measurement only looks near the shift the model expects and compares the places a whole tile apart: where the ground has marks of its own, the picture decides; where it cannot tell, the expected tile counts; and when the expectation itself is too unsure, the frame pair is not counted, so a walk of more than a tile is never recorded as a small step. When frames after a release show the character gliding further than the model expects, the run is closed only once the frames show it standing still.
 
 It only observes and does not change patrolling, corners or casting. It is a tool for testers tuning the model, so the run log panel shows nothing extra. Its data goes only to the log file (`debug/messages/` in the data directory); get it with **Settings → Debug → Export Logs**. While running, it records:
 
+- One line per steady stretch: walking or sprinting, the time, the distance, how many ground shifts were measured, the speed, and how many stretches of that gait the profile holds and their median speed; a stretch whose keys or gait reading do not match is dropped, with a note.
 - One line per start-to-stop run:
-  - the source (patrol along the line, corner correction, shore approach, walk back to the line, stop before a cast, calibration trial);
+  - the source (patrol along the line, corner correction, shore approach, walk back to the line, stop before a cast);
   - walking or sprinting;
   - how long and how many times the key was held, marked as a short press when released before reaching cruise speed;
   - how far the character turned before setting off (from 10°), or that its facing was unknown;
@@ -190,20 +194,23 @@ It only observes and does not change patrolling, corners or casting. It is a too
 When the task ends, it adds a summary:
 
 - Frames processed, ground shifts measured and not measured (noting how many on repeating tiles took the expected tile and how many the picture moved by a whole tile), start-to-stop runs, runs learned and outliers left out.
+- The steady stretches measured this time: per gait, how many, how long, their median speed and spread (the median deviation of the speeds from their median, as a share of the median); a second line when the profile holds earlier stretches too.
 - Cruise speed, start delay, acceleration and glide distance for walking and sprinting.
-- Confidence (0 to 1; below 0.5 counts as not usable), from the median relative error of the latest 15 straight start-to-stop runs (turning no more than 20° on setting off).
+- Confidence (0 to 1; below 0.5 counts as not usable), the higher of:
+  - Steady stretches: counted from 3 stretches, in full at 10; a spread up to 3% costs nothing, more lowers it, down to 0 at 15%.
+  - Starts and stops: from the median relative error of the latest 15 straight start-to-stop runs (turning no more than 20° on setting off).
 - Start-to-stop displacement errors (measured minus predicted) by source, and release stop errors.
 - The position estimate: tiles walked along the line, current tile and heading, uncertainty along the line, corners passed and returns to a known corner.
 - The view: game resolution, tile size on screen and the measured tile spacing ratio.
 
-The result is saved as a walk calibration profile, one per game resolution, under `config/pond_walk/` in the data directory, and learning continues from it next time. The profile records the view it was learned in (resolution, camera pitched fully top-down, tile size on screen); if the camera pitch, aspect ratio or tile size differs, the old profile is not reused and a new one is built for the new view when the run ends. Profiles from the older calibration (whose ground shifts could be off by a whole tile) are not reused; **View Profiles** points them out, and calibration has to be run again.
+The result is saved as a walk calibration profile, one per game resolution, under `config/pond_walk/` in the data directory, and learning continues from it next time; the profile also keeps the latest 20 steady stretches of each gait. The profile records the view it was learned in (resolution, camera pitched fully top-down, tile size on screen); if the camera pitch, aspect ratio or tile size differs, the old profile is not reused and a new one is built for the new view when the run ends. Profiles from the older calibration (whose ground shifts could be off by a whole tile) are not reused; **View Profiles** points them out, and calibration has to be run again.
 
 To calibrate on its own first, add **Walk Calibration (Pond)** under **Add Task → Experimental Tasks** and pick its **Action**:
 
 | Action | Description |
 | --- | --- |
-| `Calibrate` | Run it standing on the pond white line with the fishing rod out. It patrols the line: first it stops on straight stretches where at least 3 tiles ahead are visible and holds W from standing for test walks; then, as the patrol does, it presses Shift while walking, and once the picture shows sprinting it lets go on a straight to measure the sprint glide. Pressing Shift while standing does not start a sprint in the game, so it only presses it while walking, and skips the sprint trials if 5 presses in a row do not start one. It takes at most about 2.5 minutes; do not use the keyboard or mouse meanwhile. It then saves the profile and writes each trial's record and the same summary as above to the log file; the run log only shows the start, why it stopped early, and where the data is. |
-| `View Profiles` | Writes the saved profiles (model parameters, confidence, error statistics and view) to the log file; the run log only says how many were written. |
+| `Calibrate` | Run it standing on the pond white line with the fishing rod out. It walks the line the way the pond patrol does (without fishing) and only calibrates the cruise speed of normal walking: first walking only, until it has measured 10 steady stretches of walking; then, as the patrol does, it presses Shift while walking on the straights, until it has measured 10 of sprinting. The stretch lengths take turns at 0.6, 0.9, 1.2, 1.5 and 1.8 seconds, and a stretch is shorter (at least 0.5 seconds) where a straight ends sooner. Starting and stopping are not tried out on their own: they are learned later while walking, in this task and in pond fishing. Pressing Shift while standing does not start a sprint in the game, so it only presses it while walking, and skips the sprinting part if 5 presses in a row do not start one. It takes at most about 5 minutes; do not use the keyboard or mouse meanwhile. It then saves the profile and writes each steady stretch and start-to-stop run and the same summary as above to the log file; the run log only shows the start, why it stopped early, and where the data is. |
+| `View Profiles` | Writes the saved profiles (steady stretches, model parameters, confidence, error statistics and view) to the log file; the run log only says how many were written. |
 | `Reset Profiles` | Deletes all walk calibration profiles so learning starts again from the defaults. |
 
 ## Troubleshooting

@@ -6,9 +6,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+import statistics
 
 from maapetit.agent.pond_walk.model import GAITS, describe_gait
-from maapetit.agent.pond_walk.profile import CATEGORY_LABELS, ErrorStat, PondWalkProfile, ViewSignature
+from maapetit.agent.pond_walk.profile import CATEGORY_LABELS, ErrorStat, PondWalkProfile, ViewSignature, cruise_spread
 
 # Release-to-stop feedback tags reported through `PondWalkTracker.note_release`.
 RELEASE_LABELS: dict[str, str] = {
@@ -69,6 +70,51 @@ def run_line(
     else:
         outcome = f"不计误差（{not_scored or '未测出'}）"
     return f"走路起停 #{index}（{label}，{gait}）：起于 +{start_s:.2f}s，{hold}；{outcome}；{'已学习' if learned else '不学习'}。"
+
+
+def cruise_sample_line(
+    index: int,
+    gait: str,
+    *,
+    seconds: float,
+    tiles: float,
+    pairs: int,
+    px_per_tile: float,
+    kept: int,
+    median_speed: float | None,
+    in_use: bool,
+) -> str:
+    """One steady stretch taken: how long, how far, how fast, and where the gait's cruise speed stands now."""
+    label = GAIT_LABELS.get(gait, gait)
+    speed = tiles / seconds if seconds > 0 else 0.0
+    if in_use and median_speed is not None:
+        now = f"中位数 {median_speed * px_per_tile:.0f}px/s（{median_speed:.2f} 格/s），已作为{label}匀速"
+    else:
+        now = "攒满 3 段后取中位数作匀速"
+    return (
+        f"{label}匀速 #{index}：{seconds:.2f}s 走了 {tiles * px_per_tile:.0f}px（{tiles:.2f} 格，测得 {pairs} 段地面位移），"
+        f"速度 {speed * px_per_tile:.0f}px/s（{speed:.2f} 格/s）；档案里{label}匀速段共 {kept} 段，{now}。"
+    )
+
+
+def cruise_text(samples: Mapping[str, Sequence[tuple[float, float]]], *, px_per_tile: float) -> str:
+    """Steady stretches `(seconds, tiles)` per gait: how many, how long, their median speed and spread."""
+    parts = []
+    for gait in GAITS:
+        label = GAIT_LABELS[gait]
+        kept = [(s, t) for s, t in samples.get(gait, ()) if s > 0]
+        if not kept:
+            parts.append(f"{label} 0 段")
+            continue
+        speeds = [t / s for s, t in kept]
+        mid = statistics.median(speeds)
+        lengths = [s for s, _ in kept]
+        detail = f"每段 {min(lengths):.1f}~{max(lengths):.1f}s，中位数 {mid * px_per_tile:.0f}px/s（{mid:.2f} 格/s）"
+        spread = cruise_spread(speeds)
+        if spread is not None:
+            detail += f"，离散 {spread * 100:.1f}%"
+        parts.append(f"{label} {len(kept)} 段（{detail}）")
+    return "、".join(parts)
 
 
 def release_line(tag: str, *, predicted_px: float, measured_px: float | None, reason: str | None = None) -> str:
@@ -134,6 +180,7 @@ def profile_report_lines(profile: PondWalkProfile, *, ready: float, path: Path |
         f"走路标定档案（{width}×{height}）：更新于 {profile.updated_at or '未知'}，共 {profile.sessions} 次会话；"
         f"学过的起停 步行 {int(profile.runs.get('walk', 0))} 段、奔跑 {int(profile.runs.get('sprint', 0))} 段，"
         f"剔除异常 {profile.outlier_runs} 段。",
+        f"匀速段（取中位数作匀速）：{cruise_text(profile.cruise, px_per_tile=per_tile)}。",
         f"步行：{describe_gait(params.walk, px_per_tile=per_tile)}。",
         f"奔跑：{describe_gait(params.sprint, px_per_tile=per_tile)}。",
         f"转身 180° 约 {params.turn_s_per_180 * 1000:.0f}ms，横移速度比例 {params.side_scale:.2f}。",
@@ -151,6 +198,8 @@ __all__ = [
     "GAIT_LABELS",
     "RELEASE_LABELS",
     "confidence_text",
+    "cruise_sample_line",
+    "cruise_text",
     "error_lines",
     "flag_text",
     "profile_report_lines",
