@@ -3711,6 +3711,9 @@ class InlandPatrolOscillationRegressionTests(unittest.TestCase):
                     )
 
                 patrol_s = ilf._ContinuousLinePatrol(plan_fn=_startup_plan, camera_move_fn=_startup_cam)
+                # `startup` sets the white-line light from the server clock; closing the patrol puts the
+                # time-free default back, or line reads in later tests would depend on the time of day.
+                self.addCleanup(patrol_s.close, adapter)
                 rt_s = _PopupReplayRuntime(lambda: frame, lambda **_kw: [])
                 with patch.object(ilf, "ensure_walk_mode", return_value=None):
                     ok, reason, _, _ = patrol_s.startup(
