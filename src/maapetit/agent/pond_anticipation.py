@@ -8,7 +8,9 @@ act on where the character will be instead of where the frame shows it:
 - A corner pre-turn turns part of a bend before reaching it and the rest on the next leg, without stopping;
   sprint cornering (「弯道快才是真的快」) keeps sprinting into bends. Off the line after one, the character walks back
   the way it came and takes that bend walking.
-- Sprint hold keeps sprinting past fish that will not come into cast range, or not yet.
+- Sprint hold keeps sprinting past fish that will not come into cast range, or not yet; a reason to leave sprint that
+  one frame alone shows (a misread fish shadow, the line's angle jittering, a brief dropout) is checked on one more
+  frame of sprinting first.
 
 The walk model (走路标定, issue #768) gives the speed and how far the character slides after letting go; the camera
 yaw profile (镜头旋转标定, `navigation.camera_yaw`, issue #769) gives the mouse counts for a turn of the view. While
@@ -52,6 +54,9 @@ from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY
 Gait = Literal["walk", "sprint"]
 BendKind = Literal["90", "45", "oblique"]
 Pace = Literal["keep", "walk"]
+# Why a frame says leave sprint: a fish coming into cast range, the line ahead (its angle, the distance off it, a
+# corner or its end), or the line not found.
+SprintStopKind = Literal["fish", "line", "lost"]
 
 GAITS: tuple[Gait, ...] = ("walk", "sprint")
 BEND_KINDS: tuple[BendKind, ...] = ("90", "45", "oblique")
@@ -164,6 +169,17 @@ SPRINT_MARGIN_UP_PX: float = 15.0
 SPRINT_MARGIN_DOWN_PX: float = 5.0
 # A slowdown with no fish in cast range this many frames later was for nothing.
 SPRINT_SLOWDOWN_TICKS: int = 8
+# Sprint hold, leaving sprint on noise: a reason to leave sprint that one frame alone shows is let pass for one more
+# frame of sprinting while that frame and the sprint slide still end `SPRINT_DEFER_MARGIN_PX` short of what it is for
+# (never two frames in a row: shown again, it is real). Trouble in the `SPRINT_DEFER_WATCH_TICKS` frames after leaving
+# sprint a frame late (the line lost past a brief dropout, a fish in cast range while still sprinting), in
+# `SPRINT_DEFER_FAIL_LIMIT` of the last `SPRINT_DEFER_FAIL_WINDOW` times, leaves sprint at once again for the session.
+SPRINT_DEFER_MARGIN_PX: float = 30.0
+SPRINT_DEFER_WATCH_TICKS: int = 3
+SPRINT_DEFER_FAIL_LIMIT: int = 2
+SPRINT_DEFER_FAIL_WINDOW: int = 4
+# Patrol side: only an off-line distance up to this far may be noise (the sprinting limit is 110 px).
+SPRINT_DEFER_MAX_DIST_PX: float = 150.0
 
 SAMPLE_WINDOW: int = 24
 MIN_SAMPLES: int = 3
@@ -714,6 +730,14 @@ class PatrolAnticipation:
         self._bend_slopes: list[float] = []
         self._slowdown_ticks: int | None = None
         self._sprinted_past_fish = False
+        # Sprint hold on noise: frames counted by `begin_tick`, the reason let pass and its frame, the frame up to
+        # which to watch for trouble after leaving sprint a frame late, and how those ended.
+        self._tick = 0
+        self._fish_armed_tick: int | None = None
+        self._sprint_defer: tuple[int, SprintStopKind] | None = None
+        self._sprint_watch: tuple[int, SprintStopKind] | None = None
+        self._sprint_defer_results: deque[bool] = deque(maxlen=SPRINT_DEFER_FAIL_WINDOW)
+        self._sprint_defer_off = False
 
     def _latency_key(self, gait: Gait) -> str:
         return f"latency/{self._backend}/{gait}"
@@ -758,6 +782,8 @@ class PatrolAnticipation:
     def begin_tick(self, *, fresh: bool) -> None:
         """Start of a patrol frame. `fresh`: the frame acted on is the one the walk model stamped on capture."""
         self._frame_fresh = bool(fresh)
+        self._tick += 1
+        self._resolve_sprint_defer()
         self._collect_brake_outcomes()
         if self._slowdown_ticks is not None:
             self._slowdown_ticks += 1
@@ -910,7 +936,15 @@ class PatrolAnticipation:
         elif self.options.early_brake:
             slow = False
         else:
-            slow = prediction.stop_px + prediction.tick_px + self.sprint_margin_px >= band[0]
+            reach = prediction.stop_px + prediction.tick_px + self.sprint_margin_px
+            slow = reach >= band[0]
+            # A fish followed from a frame earlier (within one more frame then) is slowed for at once; one first seen
+            # this close may be a misread shadow: one more frame of sprinting, if that still leaves room, to see.
+            armed_before = self._fish_armed_tick is not None and self._fish_armed_tick == self._tick - 1
+            if reach + prediction.tick_px >= band[0]:
+                self._fish_armed_tick = self._tick
+            if slow and self.defer_sprint_stop("fish", band[0], may_defer=not armed_before):
+                slow = False
         return FishOutlook(target, band, slow)
 
     # --- sprint hold --------------------------------------------------------------------------------------------
@@ -924,6 +958,9 @@ class PatrolAnticipation:
 
     def note_fish_in_range(self, *, sprinting: bool) -> None:
         """A fish came into cast range (the patrol stops for it)."""
+        if sprinting:
+            # Sprinted on for one more frame past a fish that was there after all, and came into range sprinting.
+            self.note_sprint_trouble("鱼影进入抛竿范围时仍在疾跑", about=("fish",))
         if self._slowdown_ticks is not None:
             self._slowdown_ticks = None
         elif sprinting and self._sprinted_past_fish and not self.options.early_brake:
@@ -931,6 +968,89 @@ class PatrolAnticipation:
             self.stats["sprint_late_exits"] += 1
             self.sprint_margin_px = min(SPRINT_MARGIN_MAX_PX, self.sprint_margin_px + SPRINT_MARGIN_UP_PX)
         self._sprinted_past_fish = False
+
+    # --- sprint hold: leaving sprint on noise ------------------------------------------------------------------
+
+    def defer_sprint_stop(self, kind: SprintStopKind, hazard_px: float, *, may_defer: bool = True) -> bool:
+        """Sprinting, and this frame says leave sprint (`kind`): whether to sprint on for one more frame to see.
+
+        `hazard_px`: how far ahead what it is for lies (a fish's cast band, the line's end or corner ahead; for
+        `lost`, how far the line ran on in the frame before, a frame of sprinting ago). Only with sprint hold and a
+        walk model to rely on for sprinting, never two frames in a row or for two reasons in one (it is real then:
+        leave sprint), and only while one more frame of sprinting and the sprint slide end `SPRINT_DEFER_MARGIN_PX`
+        short of it. `may_defer=False`: the reason is known to be real; only the bookkeeping.
+        """
+        if not self.options.sprint_hold or self._sprint_defer_off:
+            return False
+        defer = self._sprint_defer
+        if defer is not None:
+            if self._tick - defer[0] == 1:
+                # Shown again a frame later: real.
+                self._confirm_sprint_stop()
+            else:
+                # Another reason on the frame one was let pass on: leave sprint now, so that one tells nothing.
+                self._sprint_defer = None
+            return False
+        if not may_defer:
+            return False
+        prediction = self.predict_stop("sprint")
+        if prediction is None:
+            return False
+        ahead = float(hazard_px) - (prediction.tick_px if kind == "lost" else 0.0)
+        if not ahead - (prediction.stop_px + prediction.tick_px) >= SPRINT_DEFER_MARGIN_PX:
+            return False
+        self._sprint_defer = (self._tick, kind)
+        self.stats["sprint_stops_deferred"] += 1
+        return True
+
+    def note_sprint_trouble(self, reason: str, *, about: Iterable[SprintStopKind]) -> None:
+        """Trouble (`reason`, for the log) right after sprinting on past a reason to leave sprint of a kind in
+        `about`: the line lost past a brief dropout (`line`, `lost`), or a fish in cast range while still sprinting
+        (`fish`). Repeated, sprint hold leaves sprint at once for the session."""
+        kinds = set(about)
+        defer = self._sprint_defer
+        if defer is not None and defer[1] in kinds and self._tick - defer[0] <= 1:
+            self._confirm_sprint_stop()
+        watch = self._sprint_watch
+        if watch is None or watch[1] not in kinds:
+            return
+        self._sprint_watch = None
+        self._sprint_defer_results.append(False)
+        self.stats["sprint_defer_troubles"] += 1
+        self._note(f"疾跑保持：{_stop_kind_zh(watch[1])}这一停跑原因多跑一帧确认后，{reason}。")
+        if self._sprint_defer_results.count(False) >= SPRINT_DEFER_FAIL_LIMIT and not self._sprint_defer_off:
+            self._sprint_defer_off = True
+            self._note("疾跑保持多次在多跑一帧确认后出问题，本次余下巡逻改回一出现停跑原因就退出疾跑。")
+
+    def note_sprint_left(self) -> None:
+        """The patrol leaves sprint on this frame, for whatever reason: one let pass on the frame before was real
+        (a jitter that was the start of a bend, say); one let pass on this frame tells nothing."""
+        defer = self._sprint_defer
+        if defer is None:
+            return
+        if self._tick - defer[0] == 1:
+            self._confirm_sprint_stop()
+        else:
+            self._sprint_defer = None
+
+    def _confirm_sprint_stop(self) -> None:
+        defer, self._sprint_defer = self._sprint_defer, None
+        if defer is None:
+            return
+        self.stats["sprint_stops_confirmed"] += 1
+        self._sprint_watch = (self._tick + SPRINT_DEFER_WATCH_TICKS, defer[1])
+
+    def _resolve_sprint_defer(self) -> None:
+        """At a new frame: a reason let pass and not shown again was noise; a late exit watched long enough was fine."""
+        defer = self._sprint_defer
+        if defer is not None and self._tick - defer[0] > 1:
+            self._sprint_defer = None
+            self.stats["sprint_noise_filtered"] += 1
+            self.stats[f"sprint_noise_{defer[1]}"] += 1
+        watch = self._sprint_watch
+        if watch is not None and self._tick > watch[0]:
+            self._sprint_watch = None
+            self._sprint_defer_results.append(True)
 
     # --- corner pre-turns ---------------------------------------------------------------------------------------
 
@@ -1238,9 +1358,14 @@ class PatrolAnticipation:
                 )
             parts.append(text)
         if self.options.sprint_hold:
+            noise = self.stats["sprint_noise_filtered"]
             parts.append(
                 f"疾跑保持：提前退出无鱼可钓 {self.stats['sprint_early_exits']} 次、"
-                f"来不及退出 {self.stats['sprint_late_exits']} 次，余量 {self.sprint_margin_px:.0f}px"
+                f"来不及退出 {self.stats['sprint_late_exits']} 次，余量 {self.sprint_margin_px:.0f}px，"
+                f"只出现一帧的停跑原因滤掉 {noise} 次（鱼影 {self.stats['sprint_noise_fish']}、"
+                f"白线走向 {self.stats['sprint_noise_line']}、白线丢失 {self.stats['sprint_noise_lost']}），"
+                f"确认后才退出 {self.stats['sprint_stops_confirmed']} 次，其中出问题 {self.stats['sprint_defer_troubles']} 次"
+                f"{'，已改回立即退出' if self._sprint_defer_off else ''}"
             )
         return "鱼塘寻路实验小结：" + "；".join(parts) + "。" if parts else ""
 
@@ -1286,3 +1411,7 @@ def _preturn_learning(
 
 def _kind_zh(kind: BendKind) -> str:
     return {"90": "直角弯", "45": "45° 弯", "oblique": "斜向弯"}[kind]
+
+
+def _stop_kind_zh(kind: SprintStopKind) -> str:
+    return {"fish": "鱼影", "line": "白线走向", "lost": "白线丢失"}[kind]

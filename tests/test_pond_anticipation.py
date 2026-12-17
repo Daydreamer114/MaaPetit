@@ -207,6 +207,36 @@ def _take_square_corners(look: PatrolAnticipation, *, scale: float, times: int, 
     return fixes
 
 
+def _log_keys(walk: _CornerWalk) -> list[tuple[str, object]]:
+    """Tell `walk`'s movement and sprint keys apart, and log key presses, releases and camera moves in order."""
+    events: list[tuple[str, object]] = []
+    keys = {
+        name: SimpleNamespace(kind="key", code=code)
+        for name, code in (("forward", 0x57), ("backward", 0x53), ("sprint", 0xA0))
+    }
+    names = {b.code: name for name, b in keys.items()}
+    down, up = walk.adapter._down, walk.adapter.release_key
+
+    def _down(binding: SimpleNamespace) -> None:
+        events.append(("down", names[binding.code]))
+        if binding.code != 0xA0:
+            down(binding)
+
+    def _up(code: int) -> None:
+        events.append(("up", names[code]))
+        if code != 0xA0:
+            up(code)
+
+    def _cam(_c: object, dx: int, _dy: int = 0) -> None:
+        walk.cam.append(int(dx))
+        events.append(("cam", int(dx)))
+
+    walk.adapter.bindings = SimpleNamespace(get=lambda name: keys[name])
+    walk.adapter._down, walk.adapter.release_key = _down, _up
+    walk.patrol._cam = _cam
+    return events
+
+
 class _LookWalk(_CornerWalk):
     """`_CornerWalk` with the look-ahead switched on: the walk model knows the walk's speed and slide.
 
@@ -273,6 +303,27 @@ class _LookWalk(_CornerWalk):
         self.t += 0.33
         self.steps.append((held, white_line_corner_ahead_px(plan), self._walked_s, len(self.cam) - sent, status))
         return status
+
+
+def _patrol_step(walk: _LookWalk, plan: LineContour2DPlan, events: list[tuple[str, object]]) -> tuple[str, list[tuple[str, object]]]:
+    """One sprint-enabled patrol step on `plan` with a fresh frame, stamped 0.15 s before it is acted on; the step's
+    status and the keys it pressed and let go (steering moves the camera on the move as usual)."""
+    walk.model.captured_at, walk.now = walk.t, walk.t + 0.15
+    walk.look.begin_tick(fresh=True)
+    sent = len(events)
+    status, _ = walk.patrol.step(
+        walk.runtime,
+        walk.adapter,
+        np.zeros((720, 1280, 3), dtype=np.uint8),
+        plan,
+        now=walk.t,
+        align_camera=True,
+        loop_at_end=True,
+        has_fish_candidate=False,
+        enable_sprint=True,
+    )
+    walk.t += 0.33
+    return status, [e for e in events[sent:] if e[0] != "cam"]
 
 
 class PondAnticipationGeometryTests(unittest.TestCase):
@@ -566,6 +617,93 @@ class PondAnticipationLearningTests(unittest.TestCase):
         look.note_fish_in_range(sprinting=True)
         self.assertEqual(look.stats["sprint_late_exits"], 1)
 
+    def test_sprint_hold_checks_a_fish_first_seen_close_on_one_more_frame(self) -> None:
+        # Sprinting: stop 40 px, one more frame 45 px, margin 40 px: slow down for bands from 125 px in, follow them
+        # from 170 px in; one more frame to see fits for bands from 40 + 45 + 30 = 115 px on.
+        def _band_at(start: float) -> FishShadow:
+            return _fish(640.0, 255.0 - start)
+
+        def _outlook(look: PatrolAnticipation, *fish: FishShadow) -> bool:
+            out = look.fish_outlook(list(fish), separated=lambda _f: False, sprinting=True)
+            assert out is not None
+            return out.slow_down
+
+        options = AnticipationOptions(sprint_hold=True)
+        look, _ = _look(options, walk=_FakeWalk(speed=150.0, stop=10.0))
+        # Seen on one frame only: sprinting on was right.
+        look.begin_tick(fresh=True)
+        self.assertFalse(_outlook(look, _band_at(120.0)))
+        look.begin_tick(fresh=True)
+        look.begin_tick(fresh=True)
+        self.assertEqual((look.stats["sprint_noise_filtered"], look.stats["sprint_noise_fish"]), (1, 1))
+        # Seen again a frame later, a frame of sprinting nearer: slow down then.
+        self.assertFalse(_outlook(look, _band_at(120.0)))
+        look.begin_tick(fresh=True)
+        self.assertTrue(_outlook(look, _band_at(75.0)))
+        self.assertEqual(look.stats["sprint_stops_confirmed"], 1)
+        self.assertEqual(look.stats["sprint_noise_filtered"], 1)
+        # Came into range sprinting all the same: trouble.
+        look.note_fish_in_range(sprinting=True)
+        self.assertEqual(look.stats["sprint_defer_troubles"], 1)
+        # Followed from a frame earlier, or first seen with no room for one more frame: slowed for at once.
+        for frames in (((150.0,), (105.0,)), ((100.0,),)):
+            with self.subTest(bands=frames):
+                again, _ = _look(options, walk=_FakeWalk(speed=150.0, stop=10.0))
+                slowed = []
+                for starts in frames:
+                    again.begin_tick(fresh=True)
+                    slowed.append(_outlook(again, *(_band_at(start) for start in starts)))
+                self.assertEqual(slowed[-1], True)
+                self.assertEqual(again.stats["sprint_stops_deferred"], 0)
+
+    def test_sprint_hold_lets_one_frame_pass_only_with_room_and_gives_up_on_trouble(self) -> None:
+        walk = _FakeWalk(speed=150.0, stop=10.0)
+        # Stop 40 px and one more frame 45 px: a corner or line end from 40 + 45 + 30 = 115 px on can wait a frame;
+        # the line seen a frame (45 px) ago, from 160 px on.
+        for kind, hazard, deferred in (("line", 114.0, False), ("line", 116.0, True), ("lost", 159.0, False), ("lost", 161.0, True)):
+            with self.subTest(kind=kind, hazard=hazard):
+                look, _ = _look(AnticipationOptions(sprint_hold=True), walk=walk)
+                look.begin_tick(fresh=True)
+                self.assertIs(look.defer_sprint_stop(kind, hazard), deferred)
+        for options, model, fresh in (
+            (AnticipationOptions(early_brake=True, corner_preturn=True), walk, True),
+            (AnticipationOptions(sprint_hold=True), None, True),
+            (AnticipationOptions(sprint_hold=True), walk, False),
+        ):
+            with self.subTest(options=options, walk_model=model is not None, fresh=fresh):
+                look, _ = _look(options, walk=model)
+                look.begin_tick(fresh=fresh)
+                self.assertFalse(look.defer_sprint_stop("line", 1000.0))
+        look, _ = _look(AnticipationOptions(sprint_hold=True), walk=walk)
+        # Two reasons on one frame: leave sprint, and the one let pass tells nothing.
+        look.begin_tick(fresh=True)
+        self.assertTrue(look.defer_sprint_stop("line", 1000.0))
+        self.assertFalse(look.defer_sprint_stop("fish", 1000.0))
+        look.begin_tick(fresh=True)
+        look.begin_tick(fresh=True)
+        self.assertEqual((look.stats["sprint_noise_filtered"], look.stats["sprint_stops_confirmed"]), (0, 0))
+        # Never two frames in a row; a late exit watched long enough without trouble is fine.
+        self.assertTrue(look.defer_sprint_stop("line", 1000.0))
+        look.begin_tick(fresh=True)
+        self.assertFalse(look.defer_sprint_stop("line", 1000.0))
+        self.assertEqual(look.stats["sprint_stops_confirmed"], 1)
+        for _ in range(4):
+            look.begin_tick(fresh=True)
+        look.note_sprint_trouble("白线连续 3 帧没有找回", about=("line", "lost"))
+        self.assertEqual(look.stats["sprint_defer_troubles"], 0)
+        # Trouble after two of them: leave sprint at once for the rest of the patrol.
+        for _ in range(2):
+            look.begin_tick(fresh=True)
+            self.assertTrue(look.defer_sprint_stop("lost", 1000.0))
+            look.begin_tick(fresh=True)
+            self.assertFalse(look.defer_sprint_stop("lost", 1000.0))
+            look.begin_tick(fresh=True)
+            look.note_sprint_trouble("白线连续 3 帧没有找回", about=("line", "lost"))
+        self.assertEqual(look.stats["sprint_defer_troubles"], 2)
+        look.begin_tick(fresh=True)
+        self.assertFalse(look.defer_sprint_stop("line", 1000.0))
+        self.assertIn("已改回立即退出", look.summary())
+
     def test_pre_turn_reads_square_corners_at_once_and_other_bends_twice(self) -> None:
         look, _ = _look(walk=_FakeWalk(), yaw=_FakeYaw())
         self.assertTrue(look.preturn_ready())
@@ -842,30 +980,7 @@ class PondAnticipationPatrolTests(unittest.TestCase):
                 trace = walk.patrol._preturn_trace
                 assert trace is not None
                 self.assertEqual(sum(walk.cam), trace.first_dx + trace.second_dx)
-                # Tell the movement keys apart, and log keys and camera moves in order.
-                events: list[tuple[str, object]] = []
-                keys = {
-                    name: SimpleNamespace(kind="key", code=code)
-                    for name, code in (("forward", 0x57), ("backward", 0x53), ("sprint", 0xA0))
-                }
-                names = {b.code: name for name, b in keys.items()}
-                down, up = walk.adapter._down, walk.adapter.release_key
-
-                def _down(binding: SimpleNamespace, down=down) -> None:
-                    events.append(("down", names[binding.code]))
-                    down(binding)
-
-                def _up(code: int, up=up) -> None:
-                    events.append(("up", names[code]))
-                    up(code)
-
-                def _cam(_c: object, dx: int, _dy: int = 0, walk=walk) -> None:
-                    walk.cam.append(int(dx))
-                    events.append(("cam", int(dx)))
-
-                walk.adapter.bindings = SimpleNamespace(get=lambda name: keys[name])
-                walk.adapter._down, walk.adapter.release_key = _down, _up
-                walk.patrol._cam = _cam
+                events = _log_keys(walk)
                 frame = np.zeros((720, 1280, 3), dtype=np.uint8)
                 walk.runtime.capture = lambda frame=frame: frame
                 on_line = _straight_leg(0.0, 0.0)
@@ -912,6 +1027,76 @@ class PondAnticipationPatrolTests(unittest.TestCase):
                     self.assertTrue(any(i > last_press for i in turns))
                     self.assertTrue(all(i > presses[-2] for i in turns))
                 self.assertIsNone(walk.patrol._preturn_trace)
+
+    def test_sprint_hold_sprints_on_over_a_frame_of_noise(self) -> None:
+        straight = _straight_leg(0.0, 0.0)
+        lost = _leg_plan(straight.target_xy, straight.preview_xy, found=False)
+        jitter = _straight_leg(0.0, 17.0)  # Past the 15 deg the sprint is held to, short of a careful walk.
+        walk = _LookWalk(900.0, options=AnticipationOptions(sprint_hold=True), walking=True)
+        events = _log_keys(walk)
+        walk.patrol.currently_sprinting = True
+        with patch.object(ilf, "_safe_is_sprinting", return_value=True):
+            self.assertEqual(_patrol_step(walk, straight, events), ("moved", []))
+            # The line drops out of one frame on a long straight: sprint on over it, `W` held.
+            self.assertEqual(_patrol_step(walk, lost, events), ("moved", []))
+            self.assertEqual(_patrol_step(walk, straight, events), ("moved", []))
+            # The line's angle off the sprinting range on one frame: the same.
+            self.assertEqual(_patrol_step(walk, jitter, events), ("moved", []))
+            self.assertEqual(_patrol_step(walk, straight, events), ("moved", []))
+            self.assertEqual(walk.look.stats["sprint_noise_lost"], 1)
+            # Two frames in a row: real, leave sprint.
+            self.assertEqual(_patrol_step(walk, jitter, events), ("moved", []))
+            status, keys = _patrol_step(walk, jitter, events)
+            self.assertEqual(status, "moved")
+            self.assertEqual(keys, [("down", "sprint"), ("up", "sprint")])
+            self.assertEqual(walk.look.stats["sprint_noise_line"], 1)
+            self.assertEqual(walk.look.stats["sprint_stops_confirmed"], 1)
+        self.assertTrue(walk.held)
+        # Without sprint hold the first frame of noise leaves sprint, as before.
+        plain = _LookWalk(900.0, options=AnticipationOptions(early_brake=True), walking=True)
+        plain_events = _log_keys(plain)
+        plain.patrol.currently_sprinting = True
+        with patch.object(ilf, "_safe_is_sprinting", return_value=True):
+            self.assertEqual(_patrol_step(plain, straight, plain_events), ("moved", []))
+            self.assertEqual(_patrol_step(plain, jitter, plain_events), ("moved", [("down", "sprint"), ("up", "sprint")]))
+
+    def test_sprint_hold_leaves_sprint_when_the_line_stays_lost(self) -> None:
+        straight = _straight_leg(0.0, 0.0)
+        lost = _leg_plan(straight.target_xy, straight.preview_xy, found=False)
+        walk = _LookWalk(900.0, options=AnticipationOptions(sprint_hold=True), walking=True)
+        events = _log_keys(walk)
+        walk.patrol.currently_sprinting = True
+        with patch.object(ilf, "_safe_is_sprinting", return_value=True):
+            _patrol_step(walk, straight, events)
+            self.assertEqual(_patrol_step(walk, lost, events), ("moved", []))
+            # Gone again: leave sprint, and walk on blind in a pulse as usual.
+            status, keys = _patrol_step(walk, lost, events)
+            self.assertEqual(status, "moved")
+            self.assertEqual(keys[:2], [("down", "sprint"), ("up", "sprint")])
+            self.assertEqual(keys[-1], ("up", "forward"))
+            self.assertEqual(walk.look.stats["sprint_stops_confirmed"], 1)
+            # Still gone past the blind steps: sprinting on over the first frame did no good.
+            _patrol_step(walk, lost, events)
+        self.assertEqual(walk.look.stats["sprint_defer_troubles"], 1)
+        self.assertEqual(walk.look.stats["sprint_noise_filtered"], 0)
+
+    def test_sprint_hold_takes_a_frame_of_jitter_before_a_sharper_bend_for_real(self) -> None:
+        walk = _LookWalk(900.0, options=AnticipationOptions(sprint_hold=True), walking=True)
+        events = _log_keys(walk)
+        walk.patrol.currently_sprinting = True
+        with patch.object(ilf, "_safe_is_sprinting", return_value=True):
+            _patrol_step(walk, _straight_leg(0.0, 0.0), events)
+            self.assertEqual(_patrol_step(walk, _straight_leg(0.0, 17.0), events), ("moved", []))
+            # The frame after it the line bends off far enough to walk on carefully: that leaves sprint anyway, and
+            # the frame of jitter was the start of it.
+            _, keys = _patrol_step(walk, _straight_leg(0.0, 70.0), events)
+        self.assertEqual(keys[:2], [("down", "sprint"), ("up", "sprint")])
+        self.assertEqual((walk.look.stats["sprint_stops_confirmed"], walk.look.stats["sprint_noise_filtered"]), (1, 0))
+        # A fish in cast range while sprinting is no trouble of the line's.
+        walk.look.note_fish_in_range(sprinting=True)
+        self.assertEqual(walk.look.stats["sprint_defer_troubles"], 0)
+        walk.look.note_sprint_trouble("白线连续 3 帧没有找回", about=("line", "lost"))
+        self.assertEqual(walk.look.stats["sprint_defer_troubles"], 1)
 
     def test_early_brake_lets_go_before_the_corner_so_the_slide_ends_at_it(self) -> None:
         walk = _LookWalk(160.0, options=AnticipationOptions(early_brake=True), walking=True)

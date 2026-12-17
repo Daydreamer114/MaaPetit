@@ -337,7 +337,7 @@
   "option.InlandLakeFishing_CornerStyle.case.walk": "走路过弯",
   "option.InlandLakeFishing_CornerStyle.case.sprint": "弯道快才是真的快（疾跑过弯）",
   "option.InlandLakeFishing_SprintHold.label": "疾跑保持",
-  "option.InlandLakeFishing_SprintHold.description": "看到鱼影不再立即退出疾跑：只在鱼影即将进入抛竿范围、疾跑来不及停住时才切回步行；离路太远或隔着陆地、怎么走都进不了范围的鱼影不影响疾跑。会统计“提前退出却没鱼可钓”和“没及时退出冲过头”的次数并据此调整提前量。与提前刹车同时开启时，疾跑中直接由提前刹车停住。",
+  "option.InlandLakeFishing_SprintHold.description": "看到鱼影不再立即退出疾跑：只在鱼影即将进入抛竿范围、疾跑来不及停住时才切回步行；离路太远或隔着陆地、怎么走都进不了范围的鱼影不影响疾跑。只在一帧里出现的停跑原因（鱼影误检、白线走向略超出疾跑范围、长直道上白线短暂丢失）先多跑一帧确认，下一帧仍在才退出疾跑；走路模型算出多跑一帧会来不及减速时照旧立即退出，多跑一帧确认后屡次出问题时本次运行改回立即退出。会统计“提前退出却没鱼可钓”和“没及时退出冲过头”的次数并据此调整提前量。与提前刹车同时开启时，疾跑中直接由提前刹车停住。",
   "option.Inspect_Tag.label": "采样标签",
   "option.Inspect_Tag.description": "保存到 debug/calibration/ 的文件名前缀，方便后续校准 ROI 与模板。",
   "option.Inspect_Tag.input.tag.label": "标签名",

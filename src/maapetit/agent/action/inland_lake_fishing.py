@@ -182,6 +182,7 @@ from maapetit.agent.pond_anticipation import (
     RETRACE_FALLBACK_S,
     RETRACE_PULSE_S,
     RETRACE_SETTLE_S,
+    SPRINT_DEFER_MAX_DIST_PX,
     AnticipationOptions,
     AnticipationStore,
     Gait,
@@ -815,6 +816,8 @@ class _ContinuousLinePatrol:
         self._sprint_read: bool = False
         # What the pre-turn just taken did, to walk it back if the next frame finds the character off the line.
         self._preturn_trace: PreturnTrace | None = None
+        # How far the line ran on ahead in the last frame it was found in (sprint hold over a brief dropout).
+        self._last_reach_px: float = 0.0
 
     @property
     def grid_steps(self) -> int:
@@ -1299,6 +1302,7 @@ class _ContinuousLinePatrol:
         elif self._turn_hint_ticks > 0:
             self._turn_hint_ticks -= 1
         self._last_seen_straight = abs(b) <= 12.0 and abs(pb) <= 18.0 and float(plan.reach_px) >= 235.0
+        self._last_reach_px = float(plan.reach_px)
         if abs(b) <= 12.0 and abs(pb) <= 18.0:
             self._dead_end_creep_ticks = DEAD_END_CREEP_STRAIGHT_TICKS
         elif abs(b) <= 35.0 and abs(pb) <= 45.0:
@@ -1343,6 +1347,9 @@ class _ContinuousLinePatrol:
         *,
         want: bool,
     ) -> bool:
+        if not want and self.anticipation is not None:
+            # Sprint hold checks a reason to leave sprint on one more frame: this says whether it was real.
+            self.anticipation.note_sprint_left()
         if runtime.stopped or frame is self.last_sprint_frame:
             return False
         sprinting_now = _safe_is_sprinting(
@@ -1575,6 +1582,23 @@ class _ContinuousLinePatrol:
             self._missing_recovery_streak = 0
             self._non_progress_search_ticks += 1
             self.straight_ticks = 0
+            if look is not None:
+                if self.missing_ticks > BLIND_WALK_TICKS:
+                    look.note_sprint_trouble(f"白线连续 {self.missing_ticks} 帧没有找回", about=("line", "lost"))
+                elif (
+                    self.missing_ticks == 1
+                    and self.walking
+                    and enable_sprint
+                    and self._last_seen_straight
+                    and self._read_sprint(runtime, frame)
+                    and look.defer_sprint_stop("lost", self._last_reach_px)
+                ):
+                    # Sprint hold: the line dropped out of this frame on a long straight; sprint on over it, `W` held.
+                    # Still gone on the next frame, the usual steps below leave sprint (`sync_sprint` tells the look).
+                    adapter.wait(float(tick_s), restore=False)
+                    self.walk_seconds += float(tick_s)
+                    prediction = look.predict_stop("sprint")
+                    return ("moved", prediction.tick_px if prediction is not None else 52.0)
             self.sync_sprint(runtime, adapter, frame, now, want=False)
             if self._last_seen_straight and self.missing_ticks <= BLIND_WALK_TICKS:
                 # A brief dropout on a long straight: the line is still under the character.
@@ -1792,6 +1816,22 @@ class _ContinuousLinePatrol:
         if pace == "keep":
             # The frame shows sprinting and a pre-turn still fits at the next one: sprint on into the bend.
             want_sprint = enable_sprint
+        elif (
+            not want_sprint
+            and enable_sprint
+            and look is not None
+            and not careful
+            and not has_fish_candidate
+            and float(plan.dist_to_line_px) <= SPRINT_DEFER_MAX_DIST_PX
+            and self._read_sprint(runtime, frame)
+        ):
+            # Sprint hold: the line's angle or the distance off it just out of the sprinting range on this frame may
+            # be noise. Sprint on for one more frame while that still leaves room before a corner or the line's end.
+            corner = white_line_corner_ahead_px(plan)
+            hazard = float(plan.reach_px)
+            if corner is not None and corner >= 0.0:
+                hazard = min(hazard, float(corner))
+            want_sprint = look.defer_sprint_stop("line", hazard)
         self.sync_sprint(runtime, adapter, frame, now, want=want_sprint)
         if yaw_dx != 0 and align_camera:
             self._cam(runtime.controller, yaw_dx, 0)
