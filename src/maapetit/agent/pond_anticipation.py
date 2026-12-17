@@ -5,7 +5,9 @@ captured, segmented and searched for fish, and a little longer before the game a
 act on where the character will be instead of where the frame shows it:
 
 - Early braking lets go of `W` before a target (a fish coming into cast range, a corner) so the slide ends there.
-- A corner pre-turn turns part of a bend before reaching it and the rest on the next leg, without stopping.
+- A corner pre-turn turns part of a bend before reaching it and the rest on the next leg, without stopping;
+  sprint cornering (「弯道快才是真的快」) keeps sprinting into bends. Off the line after one, the character walks back
+  the way it came and takes that bend walking.
 - Sprint hold keeps sprinting past fish that will not come into cast range, or not yet.
 
 The walk model (走路标定, issue #768) gives the speed and how far the character slides after letting go; the camera
@@ -128,6 +130,29 @@ PRETURN_YAW_RECALIBRATED: float = 0.05
 # Keep sprinting toward a bend seen past the near look-ahead point only with room for a full pre-turn left at the
 # next frame plus this much.
 PRETURN_PACE_MARGIN_PX: float = 20.0
+# Sprint cornering (`corner_style` "sprint", 「弯道快才是真的快」): keep sprinting into bends even without room for a full
+# pre-turn, taking them late and tight. After running off the line, sprint pre-turns turn `SPRINT_CORNER_LEAD_UP_S`
+# earlier (up to `SPRINT_CORNER_LEAD_MAX_S`), and `SPRINT_CORNER_LEAD_DOWN_S` later again after each that came out on
+# the next leg (aiming at about one run-off in nine: a run-off costs a walk back). One still well short of the next leg
+# leaves it as it is. Running off in `SPRINT_CORNER_FAIL_LIMIT` of the last `SPRINT_CORNER_FAIL_WINDOW` takes bends
+# walking for the rest of the session.
+SPRINT_CORNER_LEAD_UP_S: float = 0.04
+SPRINT_CORNER_LEAD_DOWN_S: float = 0.005
+SPRINT_CORNER_LEAD_MAX_S: float = 0.24
+SPRINT_CORNER_FAIL_LIMIT: int = 2
+SPRINT_CORNER_FAIL_WINDOW: int = 4
+# Sprint cornering: still this far (deg) off the next leg on the frame after a pre-turn, turn onto it at once while
+# sliding on with `W` held, instead of stopping to turn in place.
+PRETURN_SLIDE_MIN_DEG: float = 10.0
+PRETURN_SLIDE_MAX_DEG: float = 100.0
+# Off the line after a pre-turn: walk back the way it came in pulses of `RETRACE_PULSE_S`, each stretch for its
+# estimated length times `RETRACE_MARGIN` (at most `RETRACE_MAX_S`), until the line is back under the feet.
+RETRACE_PULSE_S: float = 0.20
+RETRACE_SETTLE_S: float = 0.06
+RETRACE_MARGIN: float = 1.25
+RETRACE_MAX_S: float = 1.5
+RETRACE_FALLBACK_S: float = 0.6
+RETRACE_DONE_LINE_DIST_PX: float = 55.0
 
 # Sprint hold: leave sprint once a fish's cast band starts within the sprint stopping distance, one more frame of
 # sprinting and this margin. Raised after fish came into range while still sprinting, lowered after slowing down
@@ -197,6 +222,7 @@ class AnticipationOptions:
     early_brake: bool = False
     corner_preturn: bool = False
     sprint_hold: bool = False
+    sprint_corners: bool = False
     preturn_ratio_90: float = PRETURN_RATIO_90
     preturn_ratio_45: float = PRETURN_RATIO_45
 
@@ -209,13 +235,17 @@ class AnticipationOptions:
         """Read the task parameters; each strategy needs the master switch `patrol_experiments` as well as its own.
 
         `corner_preturn_deg_90` / `corner_preturn_deg_45`: degrees turned before a square / 45 deg bend.
+        `corner_style`: "sprint" keeps sprinting into bends (sprint cornering); anything else takes them walking when
+        a full pre-turn does not fit at sprint.
         """
         if params.get("patrol_experiments") is not True:
             return cls()
+        corner_preturn = params.get("corner_preturn") is True
         return cls(
             early_brake=params.get("early_brake") is True,
-            corner_preturn=params.get("corner_preturn") is True,
+            corner_preturn=corner_preturn,
             sprint_hold=params.get("sprint_hold") is True,
+            sprint_corners=corner_preturn and params.get("corner_style") == "sprint",
             preturn_ratio_90=_preturn_share(params.get("corner_preturn_deg_90"), 90.0, PRETURN_RATIO_90),
             preturn_ratio_45=_preturn_share(params.get("corner_preturn_deg_45"), 45.0, PRETURN_RATIO_45),
         )
@@ -345,6 +375,32 @@ class PreturnPlan:
     cut_s: float
     second_deg: float
     late: bool
+
+
+@dataclass(frozen=True)
+class PreturnCheck:
+    """The frame after a pre-turn: it `ran_off` the line, or the next leg is still `turn_deg` off (+ right).
+
+    `sprint_corner`: the pre-turn was taken sprinting by sprint cornering, which sets the rest right on the move.
+    """
+
+    ran_off: bool = False
+    turn_deg: float = 0.0
+    sprint_corner: bool = False
+
+
+@dataclass(frozen=True)
+class PreturnTrace:
+    """What a pre-turn did, to walk it back: its two turns (camera counts), its cut and the speed it went at.
+
+    `ended_at` is when the second turn was done (the look-ahead's clock); the character walked on from there.
+    """
+
+    first_dx: int
+    second_dx: int
+    cut_px: float
+    speed_px_s: float
+    ended_at: float
 
 
 def plan_preturn(
@@ -586,6 +642,7 @@ class _PendingPreturn:
     speed_px_s: float
     lead_s: float
     turn_fix_deg: float
+    sprint_corner: bool = False
 
 
 class PatrolAnticipation:
@@ -636,6 +693,11 @@ class PatrolAnticipation:
         }
         margin = scalars.get("sprint_margin_px", SPRINT_MARGIN_PRIOR_PX)
         self.sprint_margin_px = max(SPRINT_MARGIN_MIN_PX, min(SPRINT_MARGIN_MAX_PX, float(margin)))
+        corner_lead = scalars.get("sprint_corner_lead_s", 0.0)
+        self.sprint_corner_lead_s = max(0.0, min(SPRINT_CORNER_LEAD_MAX_S, float(corner_lead)))
+        self._sprint_corner_lead_baseline = self.sprint_corner_lead_s
+        self._sprint_corner_results: deque[bool] = deque(maxlen=SPRINT_CORNER_FAIL_WINDOW)
+        self._sprint_corners_off = False
         self._totals: Counter[str] = Counter(
             {k: int(v) for k, v in scalars.items() if k.startswith("total_") and v >= 0}
         )
@@ -681,6 +743,15 @@ class PatrolAnticipation:
         if model.model_ready:
             return None
         return model.unavailable_reason or "走路标定置信度不足"
+
+    def now(self) -> float:
+        """The look-ahead's clock (the walk model's, `time.perf_counter`)."""
+        return float(self._clock())
+
+    @property
+    def sprint_corners_active(self) -> bool:
+        """Sprint cornering switched on and not given up for this session."""
+        return self.options.sprint_corners and not self._sprint_corners_off
 
     # --- per frame ----------------------------------------------------------------------------------------------
 
@@ -916,6 +987,8 @@ class PatrolAnticipation:
         key = (bend.kind, prediction.gait)
         lead_est = self._preturn_lead[key].estimate()
         lead = 0.0 if lead_est is None else max(PRETURN_LEAD_MIN_S, min(PRETURN_LEAD_MAX_S, lead_est))
+        if prediction.gait == "sprint" and self.sprint_corners_active:
+            lead += self.sprint_corner_lead_s
         fix_est = self._preturn_turn[key].estimate()
         fix = 0.0 if fix_est is None else max(-PRETURN_TURN_FIX_MAX_DEG, min(PRETURN_TURN_FIX_MAX_DEG, fix_est))
         moved = prediction.speed_px_s * max(0.0, prediction.frame_age_s + prediction.latency_s + lead)
@@ -936,7 +1009,8 @@ class PatrolAnticipation:
 
     def pace_before_bend(self, plan: LineContour2DPlan, *, sprinting: bool) -> Pace | None:
         """Walking toward a bend seen past the near look-ahead point: keep walking without pulses (`walk`), also
-        keep sprinting while a full pre-turn still fits at the next frame (`keep`); `None` to leave it as usual."""
+        keep sprinting while a full pre-turn still fits at the next frame, or always with sprint cornering (`keep`);
+        `None` to leave it as usual."""
         if not self.preturn_ready() or not plan.found or plan.at_dead_end:
             return None
         if abs(float(plan.bearing_deg)) > PRETURN_MAX_WALKED_BEARING_DEG:
@@ -949,6 +1023,8 @@ class PatrolAnticipation:
         prediction = self.predict_stop("sprint")
         if prediction is None:
             return "walk"
+        if self.sprint_corners_active:
+            return "keep"
         # The near point is still on the leg walked: the bend is at least that far ahead.
         ahead = float(PLAYER_TILE_CENTER_XY[1]) - float(plan.target_xy[1])
         moved = prediction.speed_px_s * (prediction.frame_age_s + prediction.latency_s + self.tick_period_s)
@@ -956,41 +1032,50 @@ class PatrolAnticipation:
         return "keep" if ahead - moved >= lead_screen + PRETURN_PACE_MARGIN_PX else "walk"
 
     def start_preturn(self, bend: BendAhead, plan: PreturnPlan, prediction: StopPrediction, lead_s: float, fix: float) -> None:
-        self._pending_preturn = _PendingPreturn(bend, plan, prediction.gait, prediction.speed_px_s, lead_s, fix)
+        sprint_corner = prediction.gait == "sprint" and self.sprint_corners_active
+        self._pending_preturn = _PendingPreturn(
+            bend, plan, prediction.gait, prediction.speed_px_s, lead_s, fix, sprint_corner=sprint_corner
+        )
         self._bend_slopes = []
         self.stats["preturns"] += 1
         self.stats[f"preturns_{bend.kind}"] += 1
+        if sprint_corner:
+            self.stats["sprint_corners"] += 1
         self._totals["total_preturns"] += 1
 
     @property
     def preturn_pending(self) -> bool:
         return self._pending_preturn is not None
 
-    def observe_after_preturn(self, plan: LineContour2DPlan) -> None:
+    def observe_after_preturn(self, plan: LineContour2DPlan) -> PreturnCheck | None:
         """Judge the last pre-turn on the frame after it: learn its timing and second turn, or count a failure.
 
-        Only that frame is a clean sample: the usual steering acts on it. The line lost, or still so far round that
-        the usual steering turns in place, is a failure.
+        Only that frame is a clean sample: the usual steering acts on it. The line lost (ran off it), or still so
+        far round that the usual steering turns in place, is a failure. Returns what the frame shows for the patrol
+        to act on (walk back, or with sprint cornering turn the rest on the move); `None` without a pre-turn.
         """
         pending = self._pending_preturn
         if pending is None:
-            return
+            return None
         kind, side = pending.bend.kind, pending.bend.side
+        sprint_corner = pending.sprint_corner
         if plan.at_dead_end:
             # The next leg ends right after the bend: nothing to judge it on.
             self._pending_preturn = None
-            return
+            return PreturnCheck(sprint_corner=sprint_corner)
         if not plan.found:
-            self._finish_preturn(ok=False, note="冲出白线")
-            return
+            self._finish_preturn(ok=False, note="冲出白线", ran_off=True)
+            return PreturnCheck(ran_off=True, sprint_corner=sprint_corner)
         if abs(float(plan.bearing_deg)) > PRETURN_FAIL_BEARING_DEG:
-            self._finish_preturn(ok=False, note="仍需原地转向")
-            return
+            # Sprint cornering turns the rest on the move; the usual steering turns in place.
+            note = f"过弯后仍差 {float(plan.bearing_deg):+.0f}°" if sprint_corner else "仍需原地转向"
+            self._finish_preturn(ok=False, note=note)
+            return PreturnCheck(turn_deg=float(plan.bearing_deg), sprint_corner=sprint_corner)
         alignment = leg_alignment(plan)
         if alignment is None:
             # Another bend right after it: nothing clean to judge it on.
             self._pending_preturn = None
-            return
+            return PreturnCheck(sprint_corner=sprint_corner)
         heading, offset = alignment
         # Still turned short of the next leg (+), and off it toward the outside of the bend (+): turned too late.
         short = heading * side
@@ -1010,6 +1095,7 @@ class PatrolAnticipation:
         self._finish_preturn(ok=True, note=f"过弯后偏角 {short:+.1f}°，偏外 {outside:+.0f}px")
         if turn_ratio is not None:
             self._note_turn_ratio(turn_ratio)
+        return PreturnCheck(turn_deg=float(heading), sprint_corner=sprint_corner)
 
     def _note_turn_ratio(self, ratio: float) -> None:
         """How far a pre-turn turned the camera over how far the profile said: judge the profile on enough of them."""
@@ -1046,16 +1132,20 @@ class PatrolAnticipation:
         self._preturn_lead, self._preturn_turn = _preturn_learning({})
         self._preturn_baseline = {}
         self._preturn_baseline_counts_per_deg = None
+        self.sprint_corner_lead_s = self._sprint_corner_lead_baseline = 0.0
         self._note(
             f"镜头旋转标定已更换（每度 {learned_with:.2f} → {current:.2f} 计数），弯道预转向的时机与修正角重新学习。"
         )
 
-    def _finish_preturn(self, *, ok: bool, note: str) -> None:
+    def _finish_preturn(self, *, ok: bool, note: str, ran_off: bool = False) -> None:
         pending = self._pending_preturn
         self._pending_preturn = None
         if pending is None:
             return
         kind = pending.bend.kind
+        if pending.sprint_corner:
+            self._finish_sprint_corner(kind, ok=ok, ran_off=ran_off, note=note)
+            return
         results = self._preturn_results[kind]
         results.append(ok)
         if not ok:
@@ -1064,6 +1154,41 @@ class PatrolAnticipation:
         if results.count(False) >= PRETURN_FAIL_LIMIT and kind not in self._preturn_off:
             self._preturn_off.add(kind)
             self._note(f"{_kind_zh(kind)}预转向连续出错，本次余下巡逻改回原地转向。")
+
+    def _finish_sprint_corner(self, kind: BendKind, *, ok: bool, ran_off: bool, note: str) -> None:
+        """A sprint-corner pre-turn: running off the line makes the next ones turn earlier, coming out on the next leg
+        later again; it is walked back and retried walking rather than counted against the kind of bend. Still well
+        short of the next leg (turned the rest on the move) says nothing about turning earlier or later."""
+        results = self._sprint_corner_results
+        results.append(not ran_off)
+        if ran_off:
+            self.stats["sprint_corner_runoffs"] += 1
+            self.sprint_corner_lead_s = min(SPRINT_CORNER_LEAD_MAX_S, self.sprint_corner_lead_s + SPRINT_CORNER_LEAD_UP_S)
+        elif ok:
+            self.sprint_corner_lead_s = max(0.0, self.sprint_corner_lead_s - SPRINT_CORNER_LEAD_DOWN_S)
+        self._note(f"疾跑过弯（{_kind_zh(kind)}）{note}，疾跑转向提前量 {self.sprint_corner_lead_s * 1000:.0f}ms。")
+        if results.count(False) >= SPRINT_CORNER_FAIL_LIMIT and not self._sprint_corners_off:
+            self._sprint_corners_off = True
+            self._note("疾跑过弯连续冲出白线，本次余下巡逻改为走路过弯。")
+
+    def retrace_holds(self, trace: PreturnTrace) -> tuple[float, float]:
+        """Seconds to walk back over the stretch after a pre-turn's second turn, and over its cut.
+
+        From the speed it went at and how long ago the second turn was, at the walk model's walking speed with a
+        margin (the walk back stops as soon as the line is under the feet again).
+        """
+        model = self.walk("walk")
+        if model is None:
+            return (RETRACE_FALLBACK_S, RETRACE_FALLBACK_S)
+        walk_speed = float(model.hold_distance_px("walk", 1.0, from_rest=False, include_glide=False))
+        if not walk_speed > 1.0:
+            return (RETRACE_FALLBACK_S, RETRACE_FALLBACK_S)
+        after_px = trace.speed_px_s * max(0.0, self.now() - trace.ended_at) + max(0.0, float(model.stop_distance_px()))
+
+        def _hold(px: float) -> float:
+            return min(RETRACE_MAX_S, max(RETRACE_PULSE_S, RETRACE_MARGIN * max(0.0, px) / walk_speed))
+
+        return (_hold(after_px), _hold(trace.cut_px))
 
     def abandon_preturn(self) -> None:
         """A pause (fishing, a popup) right after a pre-turn: its result says nothing about the pre-turn."""
@@ -1076,7 +1201,7 @@ class PatrolAnticipation:
             name
             for name, on in (
                 ("提前刹车", self.options.early_brake),
-                ("弯道预转向", self.options.corner_preturn),
+                ("弯道预转向（疾跑过弯）" if self.options.sprint_corners else "弯道预转向", self.options.corner_preturn),
                 ("疾跑保持", self.options.sprint_hold),
             )
             if on
@@ -1106,6 +1231,11 @@ class PatrolAnticipation:
             text = f"弯道预转向 {n} 次，失败 {self.stats['preturn_failures']} 次"
             if self.yaw_mismatch_ratio is not None:
                 text += f"，实测转角约为镜头旋转标定的 {self.yaw_mismatch_ratio:.0%}，已停用"
+            if self.options.sprint_corners:
+                text += (
+                    f"；疾跑过弯 {self.stats['sprint_corners']} 次，冲出白线退回 {self.stats['sprint_corner_runoffs']} 次"
+                    f"{'，已改为走路过弯' if self._sprint_corners_off else ''}"
+                )
             parts.append(text)
         if self.options.sprint_hold:
             parts.append(
@@ -1121,6 +1251,7 @@ class PatrolAnticipation:
         for gait, s in self._latency.items():
             series[self._latency_key(gait)] = s.values
         learned_with = self._preturn_counts_per_deg
+        corner_lead = self.sprint_corner_lead_s
         if self.yaw_mismatch_ratio is None:
             for (kind, gait), s in self._preturn_lead.items():
                 series[f"preturn_lead/{kind}/{gait}"] = s.values
@@ -1130,9 +1261,10 @@ class PatrolAnticipation:
             # Learned against a profile that did not fit: keep what there was before this session.
             series.update(self._preturn_baseline)
             learned_with = self._preturn_baseline_counts_per_deg
+            corner_lead = self._sprint_corner_lead_baseline
         for gait, s in self._brake_error.items():
             series[f"brake_error/{gait}"] = s.values
-        scalars: dict[str, float] = {"sprint_margin_px": self.sprint_margin_px}
+        scalars: dict[str, float] = {"sprint_margin_px": self.sprint_margin_px, "sprint_corner_lead_s": corner_lead}
         if learned_with is not None:
             scalars["preturn_counts_per_deg"] = learned_with
         scalars.update({k: float(v) for k, v in self._totals.items()})

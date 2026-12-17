@@ -176,11 +176,19 @@ from maapetit.agent.pond_anticipation import (
     PRETURN_MAX_DIST_TO_LINE_PX,
     PRETURN_MAX_WALKED_BEARING_DEG,
     PRETURN_SETTLE_S,
+    PRETURN_SLIDE_MAX_DEG,
+    PRETURN_SLIDE_MIN_DEG,
+    RETRACE_DONE_LINE_DIST_PX,
+    RETRACE_FALLBACK_S,
+    RETRACE_PULSE_S,
+    RETRACE_SETTLE_S,
     AnticipationOptions,
     AnticipationStore,
     Gait,
     Pace,
     PatrolAnticipation,
+    PreturnCheck,
+    PreturnTrace,
     WalkModel,
     brake_due,
 )
@@ -805,6 +813,8 @@ class _ContinuousLinePatrol:
         # Frame last read for sprinting by `_read_sprint`, and what it showed.
         self._sprint_read_frame: Frame | None = None
         self._sprint_read: bool = False
+        # What the pre-turn just taken did, to walk it back if the next frame finds the character off the line.
+        self._preturn_trace: PreturnTrace | None = None
 
     @property
     def grid_steps(self) -> int:
@@ -1172,6 +1182,13 @@ class _ContinuousLinePatrol:
         self._turn_in_pieces(runtime, second_dx)
         adapter.wait(PRETURN_SETTLE_S, restore=False)
         look.start_preturn(bend, turns, prediction, lead_s, fix)
+        self._preturn_trace = PreturnTrace(
+            first_dx=first_dx,
+            second_dx=second_dx,
+            cut_px=prediction.speed_px_s * turns.cut_s,
+            speed_px_s=prediction.speed_px_s,
+            ended_at=look.now(),
+        )
         self.walk_seconds += turns.wait_s + turns.cut_s + PRETURN_SETTLE_S
         # Facing the next leg now: what was read on the way to this bend is behind the character.
         self._preturn_approach = False
@@ -1185,6 +1202,91 @@ class _ContinuousLinePatrol:
         self._corner_last_tap = None
         self.at_corner = False
         return ("moved", prediction.speed_px_s * (turns.wait_s + turns.cut_s))
+
+    def _slide_onto_leg(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        frame: Frame,
+        turn_deg: float,
+        *,
+        tick_s: float,
+    ) -> tuple[Literal["moved"], float] | None:
+        """Sprint cornering: the next leg is still `turn_deg` off after a pre-turn; turn onto it at once and slide on.
+
+        Holds `W` (and the sprint) instead of stopping to turn in place. `None` without a camera yaw profile.
+        """
+        look = self.anticipation
+        yaw = look.yaw() if look is not None else None
+        if look is None or yaw is None:
+            return None
+        dx = int(yaw.counts_for_deg(float(turn_deg)))
+        if dx == 0:
+            return None
+        runtime.log(f"疾跑过弯：过弯后还差约 {float(turn_deg):+.0f}°，边跑边补转。", detail=True)
+        self.currently_sprinting = self._read_sprint(runtime, frame)
+        self._turn_in_pieces(runtime, dx)
+        adapter.wait(float(tick_s), restore=False)
+        self.walk_seconds += float(tick_s)
+        self.last_bearing_deg = 0.0
+        self.straight_ticks = 0
+        self.pivoting = False
+        self._reset_pivot_lock()
+        self.at_corner = False
+        prediction = look.predict_stop("sprint" if self.currently_sprinting else "walk")
+        return ("moved", prediction.speed_px_s * float(tick_s) if prediction is not None else 0.0)
+
+    def _retrace_preturn(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        frame: Frame,
+        now: float,
+        trace: PreturnTrace,
+    ) -> tuple[Literal["pivoted"], float]:
+        """A pre-turn ran off the line: walk back the way it came, undoing its turns, and take the bend walking.
+
+        Walks back over the stretch after the second turn, then turns that back and walks back along the cut, then
+        turns the first one back, stopping wherever the line is under the feet again. With sprint off and the
+        camera back along the leg walked, the next steps take the bend at walking pace.
+        """
+        look = self.anticipation
+        after_s, cut_s = look.retrace_holds(trace) if look is not None else (RETRACE_FALLBACK_S, RETRACE_FALLBACK_S)
+        self.stop_walk(adapter)
+        self.sync_sprint(runtime, adapter, frame, now, want=False)
+        runtime.log("弯道预转向冲出了白线：沿原路步行退回，再走路过这个弯。")
+        runtime.sleep(BRAKE_SETTLE_S)
+        if not self._walk_back(runtime, adapter, after_s):
+            self._turn_in_pieces(runtime, -trace.second_dx)
+            self._walk_back(runtime, adapter, cut_s)
+            self._turn_in_pieces(runtime, -trace.first_dx)
+        self.last_bearing_deg = 0.0
+        self.straight_ticks = 0
+        self.pivoting = False
+        self._reset_pivot_lock()
+        self._corner_slopes = []
+        self._corner_steps = 0
+        self._corner_stalls = 0
+        self._corner_skip = False
+        self._corner_last_tap = None
+        self.at_corner = False
+        return ("pivoted", 0.0)
+
+    def _walk_back(self, runtime: Runtime, adapter: ForegroundInput, max_s: float) -> bool:
+        """Walk backward in short pulses for up to `max_s`; whether the line came back under the feet."""
+        held = 0.0
+        while not runtime.stopped and max_s - held >= 0.05:
+            pulse = min(RETRACE_PULSE_S, max_s - held)
+            _hold_keys_pulse(adapter, ("backward",), pulse)
+            held += pulse
+            runtime.sleep(RETRACE_SETTLE_S)
+            frame = runtime.capture()
+            if frame is None:
+                return False
+            plan = self._plan_fn(frame)
+            if plan.found and float(plan.dist_to_line_px) <= RETRACE_DONE_LINE_DIST_PX:
+                return True
+        return False
 
     def _note_plan(self, plan: LineContour2DPlan) -> None:
         """Remember the latest bend direction and whether the line ran on ahead (for losses and ends)."""
@@ -1380,13 +1482,26 @@ class _ContinuousLinePatrol:
         look = self.anticipation
         preturn_continuing = self._preturn_approach and not self._after_pause
         self._preturn_approach = False
+        preturn_check: PreturnCheck | None = None
         if look is not None:
             look.note_step(now, held=held and not self._after_pause)
             if look.preturn_pending:
                 if self._after_pause:
                     look.abandon_preturn()
                 else:
-                    look.observe_after_preturn(plan)
+                    preturn_check = look.observe_after_preturn(plan)
+        trace, self._preturn_trace = self._preturn_trace, None
+        if preturn_check is not None and trace is not None and align_camera:
+            if preturn_check.ran_off:
+                return self._retrace_preturn(runtime, adapter, frame, now, trace)
+            if (
+                preturn_check.sprint_corner
+                and self.walking
+                and PRETURN_SLIDE_MIN_DEG <= abs(preturn_check.turn_deg) <= PRETURN_SLIDE_MAX_DEG
+            ):
+                slid = self._slide_onto_leg(runtime, adapter, frame, preturn_check.turn_deg, tick_s=tick_s)
+                if slid is not None:
+                    return slid
         if self._after_pause:
             # Fishing or a popup since the last step may have moved the camera or the character: the bearing now is
             # not that step's doing. A turn under way still ends standing, but starts again with the usual step.

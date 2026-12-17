@@ -29,6 +29,12 @@ from maapetit.agent.pond_anticipation import (
     PRETURN_RATIO_45,
     PRETURN_RATIO_90,
     PRETURN_YAW_MIN_SAMPLES,
+    RETRACE_FALLBACK_S,
+    RETRACE_MARGIN,
+    RETRACE_MAX_S,
+    RETRACE_PULSE_S,
+    SPRINT_CORNER_LEAD_DOWN_S,
+    SPRINT_CORNER_LEAD_UP_S,
     SPRINT_MARGIN_DOWN_PX,
     SPRINT_MARGIN_PRIOR_PX,
     SPRINT_MARGIN_UP_PX,
@@ -38,7 +44,9 @@ from maapetit.agent.pond_anticipation import (
     AnticipationStore,
     BendAhead,
     PatrolAnticipation,
+    PreturnCheck,
     PreturnPlan,
+    PreturnTrace,
     RobustSeries,
     bend_kind,
     brake_due,
@@ -55,6 +63,7 @@ from .test_inland_lake_fishing import _corner_plan, _CornerWalk
 ROOT = Path(__file__).resolve().parents[1]
 OX, OY = PLAYER_TILE_CENTER_XY
 ALL_ON = AnticipationOptions(early_brake=True, corner_preturn=True, sprint_hold=True)
+SPRINT_CORNERS = AnticipationOptions(corner_preturn=True, sprint_corners=True)
 
 
 def _fish(cx: float, cy: float) -> FishShadow:
@@ -423,6 +432,16 @@ class PondAnticipationLearningTests(unittest.TestCase):
             {"patrol_experiments": True, "corner_preturn_deg_90": 80, "corner_preturn_deg_45": "x"}
         )
         self.assertEqual((bad.preturn_ratio_90, bad.preturn_ratio_45), (PRETURN_RATIO_90, PRETURN_RATIO_45))
+        # Sprint cornering is a way of taking bends with the pre-turn: walking through them unless asked for.
+        self.assertFalse(angles.sprint_corners)
+        for params, sprint_corners in (
+            ({"corner_preturn": True, "corner_style": "sprint"}, True),
+            ({"corner_preturn": True, "corner_style": "walk"}, False),
+            ({"corner_style": "sprint"}, False),
+        ):
+            parsed = AnticipationOptions.from_params({"patrol_experiments": True, **params})
+            self.assertIs(parsed.sprint_corners, sprint_corners)
+        self.assertFalse(AnticipationOptions.from_params({"corner_preturn": True, "corner_style": "sprint"}).enabled)
 
     def test_stop_prediction_needs_a_fresh_frame_and_a_ready_walk_model(self) -> None:
         walk = _FakeWalk(speed=300.0, stop=12.0)
@@ -621,6 +640,89 @@ class PondAnticipationLearningTests(unittest.TestCase):
         fast.begin_tick(fresh=True)
         self.assertEqual(fast.pace_before_bend(straight_with_bend_far_ahead, sprinting=True), "walk")
         self.assertIsNone(_look(walk=slow, yaw=None)[0].pace_before_bend(straight_with_bend_far_ahead, sprinting=False))
+        # Sprint cornering keeps sprinting into the bend all the same; walking stays walking.
+        racing, _ = _look(SPRINT_CORNERS, walk=_FakeWalk(speed=500.0), yaw=_FakeYaw())
+        racing.begin_tick(fresh=True)
+        self.assertEqual(racing.pace_before_bend(straight_with_bend_far_ahead, sprinting=True), "keep")
+        self.assertEqual(racing.pace_before_bend(straight_with_bend_far_ahead, sprinting=False), "walk")
+
+    def test_sprint_cornering_turns_earlier_after_running_off_and_walks_after_repeats(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pond-1280x720.json"
+            model = _FakeWalk()
+            look, _ = _look(SPRINT_CORNERS, walk=model, yaw=_FakeYaw(), store=AnticipationStore((1280, 720), path=path))
+            look.begin_tick(fresh=True)
+            sprint, walk = look.predict_stop("sprint"), look.predict_stop("walk")
+            assert sprint is not None and walk is not None
+            bend = BendAhead(ahead_px=150.0, turn_deg=90.0, side=-1, kind="90")
+            lost = _leg_plan((float(OX), float(OY) - 209.0), (float(OX), float(OY) - 309.0), found=False)
+
+            def _take(after: LineContour2DPlan) -> PreturnCheck:
+                planned = look.plan_preturn(bend, sprint)
+                assert planned is not None
+                turns, lead, fix = planned
+                look.start_preturn(bend, turns, sprint, lead, fix)
+                check = look.observe_after_preturn(after)
+                assert check is not None
+                return check
+
+            check = _take(lost)
+            self.assertTrue(check.ran_off and check.sprint_corner)
+            self.assertAlmostEqual(look.sprint_corner_lead_s, SPRINT_CORNER_LEAD_UP_S)
+            # Walked back and taken walking: not held against square corners.
+            self.assertEqual(look.stats["preturn_failures"], 0)
+            self.assertTrue(look.sprint_corners_active)
+            # Sprint corners now turn that much earlier; walking ones do not.
+            sprint_plan, walk_plan = look.plan_preturn(bend, sprint), look.plan_preturn(bend, walk)
+            assert sprint_plan is not None and walk_plan is not None
+            self.assertAlmostEqual(sprint_plan[1], SPRINT_CORNER_LEAD_UP_S)
+            self.assertEqual(walk_plan[1], 0.0)
+            # Still well short of the next leg (the rest turned on the move): no reason to turn earlier or later.
+            check = _take(_straight_leg(0.0, -70.0))
+            self.assertFalse(check.ran_off)
+            self.assertAlmostEqual(check.turn_deg, -70.0, places=3)
+            self.assertAlmostEqual(look.sprint_corner_lead_s, SPRINT_CORNER_LEAD_UP_S)
+            # Out on the next leg: a little later again.
+            check = _take(_straight_leg(0.0, 0.0))
+            self.assertFalse(check.ran_off)
+            self.assertAlmostEqual(look.sprint_corner_lead_s, SPRINT_CORNER_LEAD_UP_S - SPRINT_CORNER_LEAD_DOWN_S)
+            # A second run-off in four: bends are taken walking for the rest of the patrol.
+            self.assertTrue(_take(lost).ran_off)
+            self.assertFalse(look.sprint_corners_active)
+            self.assertEqual((look.stats["sprint_corners"], look.stats["sprint_corner_runoffs"]), (4, 2))
+            self.assertIn("已改为走路过弯", look.summary())
+            # Sprinting on toward a bend only with room for a full pre-turn again (none at this speed).
+            model.speed = 500.0
+            self.assertEqual(look.pace_before_bend(_corner_plan(213.0), sprinting=True), "walk")
+            model.speed = 300.0
+            planned = look.plan_preturn(bend, sprint)
+            assert planned is not None
+            turns, lead, fix = planned
+            look.start_preturn(bend, turns, sprint, lead, fix)
+            self.assertEqual(look.stats["sprint_corners"], 4)
+            look.abandon_preturn()
+            # The earlier turn is kept for the next patrol.
+            lead = look.sprint_corner_lead_s
+            self.assertAlmostEqual(lead, 2 * SPRINT_CORNER_LEAD_UP_S - SPRINT_CORNER_LEAD_DOWN_S)
+            self.assertTrue(look.save())
+            again, _ = _look(
+                SPRINT_CORNERS, walk=_FakeWalk(), yaw=_FakeYaw(), store=AnticipationStore((1280, 720), path=path)
+            )
+            self.assertAlmostEqual(again.sprint_corner_lead_s, lead, places=3)
+            self.assertTrue(again.sprint_corners_active)
+
+    def test_walking_back_covers_the_stretches_the_pre_turn_took(self) -> None:
+        look, clock = _look(walk=_FakeWalk(speed=300.0, stop=12.0), yaw=_FakeYaw())
+        trace = PreturnTrace(first_dx=-821, second_dx=-821, cut_px=150.0, speed_px_s=450.0, ended_at=clock[0] - 0.2)
+        after_s, cut_s = look.retrace_holds(trace)
+        # 0.2 s on at 450 px/s and the 12 px slide, then the 150 px cut, at walking speed with the margin.
+        self.assertAlmostEqual(after_s, RETRACE_MARGIN * (450.0 * 0.2 + 12.0) / 300.0)
+        self.assertAlmostEqual(cut_s, RETRACE_MARGIN * 150.0 / 300.0)
+        short = PreturnTrace(first_dx=-1, second_dx=-1, cut_px=0.0, speed_px_s=0.0, ended_at=clock[0])
+        far = PreturnTrace(first_dx=-1, second_dx=-1, cut_px=5000.0, speed_px_s=450.0, ended_at=clock[0] - 10.0)
+        self.assertEqual(look.retrace_holds(short), (RETRACE_PULSE_S, RETRACE_PULSE_S))
+        self.assertEqual(look.retrace_holds(far), (RETRACE_MAX_S, RETRACE_MAX_S))
+        self.assertEqual(_look(walk=None)[0].retrace_holds(trace), (RETRACE_FALLBACK_S, RETRACE_FALLBACK_S))
 
     def test_learning_is_kept_between_runs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -690,6 +792,126 @@ class PondAnticipationPatrolTests(unittest.TestCase):
         for _ in range(4):
             usual.step()
         self.assertGreater(usual.releases, 0)
+
+    def test_sprint_cornering_turns_the_rest_on_the_move(self) -> None:
+        walk = _LookWalk(330.0, options=SPRINT_CORNERS, walking=True)
+        logs: list[str] = []
+        walk.runtime.log = lambda text, **_kw: logs.append(text)
+        look = walk.look
+        walk.model.captured_at, walk.now = walk.t, walk.t + 0.15
+        look.begin_tick(fresh=True)
+        sprint = look.predict_stop("sprint")
+        assert sprint is not None
+        bend = BendAhead(ahead_px=150.0, turn_deg=90.0, side=-1, kind="90")
+        planned = look.plan_preturn(bend, sprint)
+        assert planned is not None
+        turns, lead, fix = planned
+        look.start_preturn(bend, turns, sprint, lead, fix)
+        walk.patrol._preturn_trace = PreturnTrace(
+            first_dx=-821, second_dx=-821, cut_px=60.0, speed_px_s=sprint.speed_px_s, ended_at=walk.now
+        )
+        # The frame after it: the next leg still 30 deg to the left.
+        status, _ = walk.patrol.step(
+            walk.runtime,
+            walk.adapter,
+            np.zeros((720, 1280, 3), dtype=np.uint8),
+            _straight_leg(0.0, -30.0),
+            now=walk.t,
+            align_camera=True,
+            loop_at_end=True,
+            has_fish_candidate=False,
+            enable_sprint=False,
+        )
+        self.assertEqual(status, "moved")
+        self.assertTrue(any("边跑边补转" in text for text in logs))
+        self.assertLessEqual(abs(sum(walk.cam) - _FakeYaw().counts_for_deg(-30.0)), 1)
+        self.assertTrue(all(dx < 0 for dx in walk.cam))
+        # Turned with `W` held and walked on, without stopping.
+        self.assertTrue(walk.held)
+        self.assertEqual(walk.releases, 0)
+        self.assertGreater(walk._walked_s, 0.0)
+        self.assertFalse(look.preturn_pending)
+
+    def test_pre_turn_off_the_line_walks_back_the_way_it_came(self) -> None:
+        for back_on in ("after", "cut"):
+            with self.subTest(line_back_under_the_feet=back_on):
+                walk = _LookWalk(330.0, options=AnticipationOptions(corner_preturn=True))
+                for _ in range(4):
+                    walk.step()
+                self.assertTrue(walk.look.preturn_pending)
+                trace = walk.patrol._preturn_trace
+                assert trace is not None
+                self.assertEqual(sum(walk.cam), trace.first_dx + trace.second_dx)
+                # Tell the movement keys apart, and log keys and camera moves in order.
+                events: list[tuple[str, object]] = []
+                keys = {
+                    name: SimpleNamespace(kind="key", code=code)
+                    for name, code in (("forward", 0x57), ("backward", 0x53), ("sprint", 0xA0))
+                }
+                names = {b.code: name for name, b in keys.items()}
+                down, up = walk.adapter._down, walk.adapter.release_key
+
+                def _down(binding: SimpleNamespace, down=down) -> None:
+                    events.append(("down", names[binding.code]))
+                    down(binding)
+
+                def _up(code: int, up=up) -> None:
+                    events.append(("up", names[code]))
+                    up(code)
+
+                def _cam(_c: object, dx: int, _dy: int = 0, walk=walk) -> None:
+                    walk.cam.append(int(dx))
+                    events.append(("cam", int(dx)))
+
+                walk.adapter.bindings = SimpleNamespace(get=lambda name: keys[name])
+                walk.adapter._down, walk.adapter.release_key = _down, _up
+                walk.patrol._cam = _cam
+                frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+                walk.runtime.capture = lambda frame=frame: frame
+                on_line = _straight_leg(0.0, 0.0)
+                lost = _leg_plan(on_line.target_xy, on_line.preview_xy, found=False)
+
+                def _plan(_frame: object, events=events, back_on=back_on) -> LineContour2DPlan:
+                    # Back under the feet at once, or only once the second turn is undone and the cut walked back.
+                    turned_back = any(kind == "cam" for kind, _ in events)
+                    return on_line if back_on == "after" or turned_back else lost
+
+                walk.patrol._plan_fn = _plan
+                status, _ = walk.patrol.step(
+                    walk.runtime,
+                    walk.adapter,
+                    frame,
+                    lost,
+                    now=walk.t,
+                    align_camera=True,
+                    loop_at_end=True,
+                    has_fish_candidate=False,
+                    enable_sprint=False,
+                )
+                self.assertEqual(status, "pivoted")
+                self.assertEqual(events[0], ("up", "forward"))
+                self.assertFalse(walk.held)
+                self.assertNotIn(("down", "forward"), events)
+                self.assertNotIn(("down", "sprint"), events)
+                self.assertEqual(walk.look.stats["preturn_failures"], 1)
+                presses = [i for i, e in enumerate(events) if e == ("down", "backward")]
+                turns = [i for i, e in enumerate(events) if e[0] == "cam"]
+                if back_on == "after":
+                    self.assertEqual(len(presses), 1)
+                    self.assertEqual(turns, [])
+                    self.assertEqual(sum(walk.cam), trace.first_dx + trace.second_dx)
+                else:
+                    # Back over the stretch after the second turn, that turn undone, back along the cut (the line
+                    # turns up at once), the first turn undone: facing along the leg walked again.
+                    self.assertGreater(len(presses), 1)
+                    undone = [dx for kind, dx in events if kind == "cam"]
+                    self.assertEqual(sum(walk.cam), 0)
+                    self.assertTrue(all(dx > 0 for dx in undone))
+                    last_press = presses[-1]
+                    self.assertTrue(any(i < last_press for i in turns))
+                    self.assertTrue(any(i > last_press for i in turns))
+                    self.assertTrue(all(i > presses[-2] for i in turns))
+                self.assertIsNone(walk.patrol._preturn_trace)
 
     def test_early_brake_lets_go_before_the_corner_so_the_slide_ends_at_it(self) -> None:
         walk = _LookWalk(160.0, options=AnticipationOptions(early_brake=True), walking=True)
@@ -867,8 +1089,18 @@ class PondAnticipationPatrolTests(unittest.TestCase):
         angles = options["InlandLakeFishing_CornerPreturnAngles"]
         self.assertEqual(
             {c["name"]: c.get("option") for c in options["InlandLakeFishing_CornerPreturn"]["cases"]}["Yes"],
-            ["InlandLakeFishing_CornerPreturnAngles"],
+            ["InlandLakeFishing_CornerPreturnAngles", "InlandLakeFishing_CornerStyle"],
         )
+        style = options["InlandLakeFishing_CornerStyle"]
+        self.assertEqual((style["type"], style["default_case"]), ("select", "walk"))
+        self.assertEqual([c["name"] for c in style["cases"]], ["walk", "sprint"])
+        for case in style["cases"]:
+            override = case["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]
+            self.assertEqual(override, {"corner_style": case["name"]})
+            parsed = AnticipationOptions.from_params({"patrol_experiments": True, "corner_preturn": True, **override})
+            self.assertIs(parsed.sprint_corners, case["name"] == "sprint")
+            refs.append(case["label"])
+        refs += [style["label"], style["description"]]
         override = angles["pipeline_override"]["MaaPetit_InlandLakeFishing"]["custom_action_param"]
         self.assertEqual(override, {"corner_preturn_deg_90": "{preturn_deg_90}", "corner_preturn_deg_45": "{preturn_deg_45}"})
         import re

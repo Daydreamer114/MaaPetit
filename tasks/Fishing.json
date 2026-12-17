@@ -1164,7 +1164,8 @@
           "name": "Yes",
           "label": "$option.common.on",
           "option": [
-            "InlandLakeFishing_CornerPreturnAngles"
+            "InlandLakeFishing_CornerPreturnAngles",
+            "InlandLakeFishing_CornerStyle"
           ],
           "pipeline_override": {
             "MaaPetit_InlandLakeFishing": {
@@ -1219,6 +1220,36 @@
           }
         }
       }
+    },
+    "InlandLakeFishing_CornerStyle": {
+      "type": "select",
+      "label": "$option.InlandLakeFishing_CornerStyle.label",
+      "description": "$option.InlandLakeFishing_CornerStyle.description",
+      "default_case": "walk",
+      "cases": [
+        {
+          "name": "walk",
+          "label": "$option.InlandLakeFishing_CornerStyle.case.walk",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "corner_style": "walk"
+              }
+            }
+          }
+        },
+        {
+          "name": "sprint",
+          "label": "$option.InlandLakeFishing_CornerStyle.case.sprint",
+          "pipeline_override": {
+            "MaaPetit_InlandLakeFishing": {
+              "custom_action_param": {
+                "corner_style": "sprint"
+              }
+            }
+          }
+        }
+      ]
     },
     "InlandLakeFishing_SprintHold": {
       "type": "switch",
