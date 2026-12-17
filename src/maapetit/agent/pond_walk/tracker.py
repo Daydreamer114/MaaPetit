@@ -38,7 +38,7 @@ from typing import Any, Literal, TypeVar, cast
 from maapetit.agent.img_types import Frame
 from maapetit.agent.inland_ai import InlandSegResult
 from maapetit.agent.navigation.line_contour import LineContour2DPlan
-from maapetit.agent.pond_walk.cruise import TIMING_S, CruiseFit, CruisePair, resolve_cruise
+from maapetit.agent.pond_walk.cruise import MIN_MARGIN, TIMING_S, CruiseFit, CruisePair, resolve_cruise
 from maapetit.agent.pond_walk.fit import FitResult, Increment, WalkRun, blend_params, fit_motion_params, relative_error
 from maapetit.agent.pond_walk.model import (
     GAIT_BOUNDS,
@@ -128,14 +128,15 @@ DIRECTION_CHANGE_DEG = 10.0
 # The sprint glow may take a moment to follow a `Shift` tap: a reading this soon after a toggle is not news.
 SPRINT_READ_GRACE_S = 0.6
 # Steady stretches (cruise speeds). A pair of frames is part of one once only `W` has been held for the start lag,
-# the ramp and a turn first with some margin (at least `CRUISE_SETTLE_S`), and the gait has not changed for
-# `CRUISE_SWITCH_SETTLE_S` (the ramp between gaits, and a glow reading after the toggle has had its say).
-# Consecutive such pairs make a stretch, normally the rest of the straight, up to where the keys or the gait
-# change (or `CRUISE_MAX_S`). It is taken when it ends after at least `CRUISE_MIN_S` and `CRUISE_MIN_PAIRS`
-# measured pairs, once its speed is unique.
+# the ramp and a turn first with some margin (at least `CRUISE_SETTLE_S`), and the gait has not changed for the
+# ramp between gaits with that margin (at least `CRUISE_SWITCH_SETTLE_S`). Consecutive such pairs make a
+# stretch, normally the rest of the straight, up to where the keys or the gait change (or `CRUISE_MAX_S`). It is
+# taken when it ends after at least `CRUISE_MIN_S` and `CRUISE_MIN_PAIRS` measured pairs, once its speed is
+# unique. Taken that long after a toggle, it reaches past `SPRINT_READ_GRACE_S`: a glow reading saying the
+# toggle did not take still comes in time to drop it.
 CRUISE_SETTLE_S = 0.5
 CRUISE_SETTLE_MARGIN_S = 0.15
-CRUISE_SWITCH_SETTLE_S = SPRINT_READ_GRACE_S + 0.05
+CRUISE_SWITCH_SETTLE_S = 0.45
 CRUISE_MIN_S = 0.5
 CRUISE_MAX_S = 20.0
 CRUISE_MIN_PAIRS = 3
@@ -157,6 +158,9 @@ CRUISE_SPREAD_SPAN = 0.12
 CRUISE_PRIOR_REL = 0.05
 # Stretches of a gait left without a unique speed this session, kept to be solved together with the next.
 CRUISE_PENDING_MAX = 4
+# How clearly a stretch's speed must be unique (`CruiseFit.margin`) before frames taken close together stop being
+# wanted: the later pairs, noisy as they come, must not leave it ambiguous again.
+CRUISE_PROBE_MARGIN = 2.0 * MIN_MARGIN
 # A run holding `W` this long counts as a straight walked (`_SessionCounts.long_holds`).
 LONG_HOLD_S = 1.5
 # Longest wait `settle_wait_s` asks for (a sprint glide is about 0.2 s).
@@ -211,6 +215,11 @@ def _angle_deg(direction: tuple[float, float]) -> float:
 
 def _wrap180(deg: float) -> float:
     return (float(deg) + 180.0) % 360.0 - 180.0
+
+
+def _pinned(fit: CruiseFit | None) -> bool:
+    """Whether a stretch's speed is found: unique, from enough pairs."""
+    return fit is not None and fit.unique and fit.pairs >= CRUISE_MIN_PAIRS
 
 
 def _with_cruise_speeds(params: MotionParams, profile: PondWalkProfile, gaits: Iterable[Gait]) -> MotionParams:
@@ -406,6 +415,8 @@ class PondWalkTracker:
         self.profile: PondWalkProfile = loaded if loaded is not None else PondWalkProfile(view=self.view)
         self.params: MotionParams = self.profile.params
         self.mismatch_reason: str | None = None
+        # The mismatch the profile was started over for (`_rebuild_for_new_view`), for the summary.
+        self._rebuilt_for: str | None = None
         self.position = GridPositionEstimator()
         self._ppd: float | None = self.profile.cam_px_per_deg
         self._held: set[str] = set()
@@ -518,6 +529,21 @@ class PondWalkTracker:
     def cruise_count(self, gait: Gait) -> int:
         """Steady stretches of `gait` taken this session."""
         return sum(1 for g, _, _ in self._session_cruise if g == gait)
+
+    def cruise_needs_frames(self, gait: Gait) -> bool:
+        """Whether a steady stretch of `gait` is under way, or begins with the next frame, without its speed found
+        clearly yet (`CRUISE_PROBE_MARGIN`): frames taken close together then pin it (the calibration task takes
+        some); once found, the stretch measures its later pairs by itself."""
+        if self.failed or self._run is None:
+            return False
+        window = self._cruise
+        if window is not None and window.run is self._run:
+            if window.gait != gait:
+                return False
+            fit = window.fit
+            return not (fit is not None and _pinned(fit) and fit.margin >= CRUISE_PROBE_MARGIN)
+        last = self._last
+        return last is not None and self._cruise_gait(last.t, self.clock()) == gait
 
     @property
     def position_trusted(self) -> bool:
@@ -1104,14 +1130,19 @@ class PondWalkTracker:
         since, keys = self._keys_at(t_b)
         if keys != _FORWARD_ONLY:
             return None
-        if run.switched_between(t_a - CRUISE_SWITCH_SETTLE_S, t_b):
-            return None
         gait = run.gait_at(t_a)
+        if run.switched_between(t_a - self._switch_settle_s(gait), t_b):
+            return None
         g = self.params.gait(gait)
         settle = max(
             CRUISE_SETTLE_S, g.start_lag_s + g.accel_s + self.params.turn_s_per_180 + CRUISE_SETTLE_MARGIN_S
         )
         return gait if since <= t_a - settle else None
+
+    def _switch_settle_s(self, gait: Gait) -> float:
+        """How long after a switch into `gait` its stretch may begin: the ramp to its speed, with a margin."""
+        g = self.params.gait(gait)
+        return max(CRUISE_SWITCH_SETTLE_S, g.stop_lag_s + g.accel_s + CRUISE_SETTLE_MARGIN_S)
 
     def _cruise_range(self, gait: Gait) -> tuple[float, float]:
         """Speeds (px/s) a stretch of `gait` is searched over."""
@@ -1153,7 +1184,7 @@ class PondWalkTracker:
         the stretch in progress once unique, else from a calibrated cruise speed; `None` without either."""
         window = self._cruise
         fit = window.fit if (window is not None and window.gait == gait and window.run is self._run) else None
-        if fit is not None and fit.unique and fit.pairs >= CRUISE_MIN_PAIRS:
+        if fit is not None and _pinned(fit):
             v = fit.speed_px_s
             return (v * dt, PRED_SIGMA_BASE_PX + 2.0 * fit.speed_sigma_px_s * dt + v * TIMING_S)
         prior = self._cruise_prior(gait)
@@ -1194,7 +1225,7 @@ class PondWalkTracker:
         seconds = window.t1 - window.t0
         long_enough = seconds >= CRUISE_MIN_S - 1e-6 and len(window.steps) >= CRUISE_MIN_PAIRS
         label = GAIT_LABELS[gait]
-        if run.flags & _CRUISE_SPOILERS or run.switched_between(window.t0 - CRUISE_SWITCH_SETTLE_S, window.t1):
+        if run.flags & _CRUISE_SPOILERS or run.switched_between(window.t0 - self._switch_settle_s(gait), window.t1):
             if long_enough:
                 self.counts.cruise_dropped += 1
                 self._log(f"{label}匀速段作废（{seconds:.2f}s）：按键或步态读数与这段不符。")
@@ -1499,7 +1530,13 @@ class PondWalkTracker:
             why = probe.mismatch(self.profile.view)
             if why is not None:
                 self.mismatch_reason = f"走路标定档案与当前视角不一致（{why}），不复用旧标定"
-                self._log(f"{self.mismatch_reason}；本次结束后按新视角重新建立档案。")
+                if self.mode == "calibration":
+                    # Calibrating measures anew: go on from this session's data alone right away, so that the
+                    # confidence the task waits for is that of the profile it saves.
+                    self._log(f"{self.mismatch_reason}；改为只用本次标定的数据重新建立档案。")
+                    self._rebuild_for_new_view()
+                else:
+                    self._log(f"{self.mismatch_reason}；本次结束后按新视角重新建立档案。")
 
     # -- releases -------------------------------------------------------------------------------------
     def _arm_releases(self, now: float) -> None:
@@ -1630,6 +1667,8 @@ class PondWalkTracker:
         ]
         if self.mismatch_reason is not None:
             lines.append(f"{self.mismatch_reason}。")
+        elif self._rebuilt_for is not None:
+            lines.append(f"{self._rebuilt_for}，已按新视角只用本次的数据重新建立档案。")
         lines.extend(error_lines(self.session_errors, self.session_release_errors))
         est = self.position.estimate()
         pos_parts = [
@@ -1717,6 +1756,7 @@ class PondWalkTracker:
         self.profile = fresh
         self.params = params
         self.profile_loaded = False
+        self._rebuilt_for = self.mismatch_reason
         self.mismatch_reason = None
         self._update_confidence()
 

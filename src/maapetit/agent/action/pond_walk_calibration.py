@@ -3,15 +3,20 @@
 `calibrate` walks the pond white line the way pond fishing patrols it, without fishing, and measures the cruise
 speeds on steady stretches, each the rest of a straight once the character is under way: walking only at first,
 straight on to the first corner or end of the line and, after turning there, to the next, until
-`STRETCHES_PER_GAIT` straights of normal walking were measured; then sprinting on the straights as the patrol
-does, until as many of normal sprinting were. The median speed of each gait becomes its cruise speed. While
-the gait being measured is under way, an extra frame or two (`PROBES_WALK`, `PROBES_SPRINT`) is taken right
-before each patrol frame, `PROBE_SPACING_S` apart: pairs that short show the ground's shift outright even where
-it repeats tile by tile, which pins the speed of the stretch (`pond_walk.cruise`). A gait is given up after
-`MAX_STRAIGHTS_PER_GAIT` straights without its stretches. How the character starts and stops is not tried out on
-its own: the walk model keeps learning it from the start-to-stop runs of this patrol and of pond fishing with the
-walk model on. The result goes to the same profile pond fishing uses. `view` writes the saved profiles to the log
-file; `reset` deletes them.
+`STRETCHES_PER_GAIT` straights of normal walking were measured and their speeds agree (`_gait_done`: more are
+measured while they do not); then sprinting on the straights as the patrol does, until the same holds for
+normal sprinting. The median speed of each gait becomes its cruise speed. A gait is given up after
+`MAX_STRAIGHTS_PER_GAIT` straights walked in its phase.
+
+While a stretch of the gait being measured is under way without a unique speed yet, an extra frame or two
+(`PROBES_WALK`, `PROBES_SPRINT`) is taken right before each patrol frame, `PROBE_SPACING_S` apart: pairs that
+short show the ground's shift outright even where it repeats tile by tile, which pins the speed of the stretch
+(`pond_walk.cruise`). The patrol then goes on at its own pace, the walk model measuring the later pairs of the
+stretch by that speed.
+
+How the character starts and stops is not tried out on its own: the walk model keeps learning it from the
+start-to-stop runs of this patrol and of pond fishing with the walk model on. The result goes to the same profile
+pond fishing uses. `view` writes the saved profiles to the log file; `reset` deletes them.
 
 The walk model is a tester's tool: its data (every stretch and run, the summary, the profiles) goes to the log
 file only (`runtime.log(..., detail=True)`), which the client exports. The run log keeps what the operator must
@@ -49,15 +54,16 @@ CalibrationAction = Literal["calibrate", "view", "reset"]
 DEFAULT_MAX_SECONDS = 300.0
 MIN_MAX_SECONDS = 45.0
 MAX_MAX_SECONDS = 600.0
-# Straights (steady stretches) to measure per gait.
+# Straights (steady stretches) to measure per gait at least; more while their speeds do not agree well enough
+# for the gait's confidence to reach `READY_CONFIDENCE`.
 STRETCHES_PER_GAIT = 2
-# Extra frames taken right before each patrol frame while walking, and while sprinting in the sprint phase (a
+# Extra frames taken right before each patrol frame until a stretch has its speed, walking and sprinting (a
 # sprint stretch is shorter and its pairs farther apart); and how far apart (s) they are taken, which keeps such
 # a pair under half a tile at either gait while long enough to tell speeds apart (see the module docstring).
 PROBES_WALK = 1
 PROBES_SPRINT = 2
 PROBE_SPACING_S = 0.08
-# Give a gait up after this many straights walked in its phase without its stretches (`counts.long_holds`).
+# Give a gait up after this many straights walked in its phase without it calibrated (`counts.long_holds`).
 MAX_STRAIGHTS_PER_GAIT = 6
 # Give up on sprinting after more than this many patrol `Shift` taps without a frame showing sprint.
 MAX_SPRINT_TOGGLES = 4
@@ -115,7 +121,33 @@ def _shows_sprint(runtime: Runtime, frame: Frame) -> bool:
 
 
 def _counts_text(tracker: PondWalkTracker) -> str:
-    return "、".join(f"{GAIT_LABELS[g]} {tracker.cruise_count(g)} 段" for g in ("walk", "sprint"))
+    return "、".join(
+        f"{GAIT_LABELS[g]} {tracker.cruise_count(g)} 段（置信度 {tracker.gait_confidence(g):.2f}）"
+        for g in ("walk", "sprint")
+    )
+
+
+def _gait_done(tracker: PondWalkTracker, gait: Gait) -> bool:
+    """`gait` is calibrated: at least `STRETCHES_PER_GAIT` of its stretches this time, and their speeds (with those
+    the profile keeps) agree well enough for its confidence to reach `READY_CONFIDENCE`."""
+    return tracker.cruise_count(gait) >= STRETCHES_PER_GAIT and tracker.gait_confidence(gait) >= READY_CONFIDENCE
+
+
+def _give_up_text(tracker: PondWalkTracker, gait: Gait) -> str:
+    """Why `gait` is given up after `MAX_STRAIGHTS_PER_GAIT` straights, and what comes of it."""
+    label = GAIT_LABELS[gait]
+    count = tracker.cruise_count(gait)
+    if count < STRETCHES_PER_GAIT:
+        short = "；直道太短跑不起来时常见" if gait == "sprint" else ""
+        why = f"走了 {MAX_STRAIGHTS_PER_GAIT} 段直道仍未测出 {STRETCHES_PER_GAIT} 段{label}匀速（测了 {count} 段{short}）"
+        then = "跳过奔跑的匀速标定。" if gait == "sprint" else f"走路标定提前结束；{LOG_FILE_HINT}"
+    else:
+        why = (
+            f"走了 {MAX_STRAIGHTS_PER_GAIT} 段直道，{label}匀速测了 {count} 段，各段速度相差较大"
+            f"（置信度 {tracker.gait_confidence(gait):.2f}，不足 {READY_CONFIDENCE:.2f}）"
+        )
+        then = "不再继续测奔跑。" if gait == "sprint" else f"走路标定提前结束；{LOG_FILE_HINT}"
+    return f"{why}，{then}"
 
 
 def _probe(runtime: Runtime, tracker: PondWalkTracker, patrol: _ContinuousLinePatrol, count: int) -> None:
@@ -133,13 +165,12 @@ def _probe(runtime: Runtime, tracker: PondWalkTracker, patrol: _ContinuousLinePa
             runtime.sleep(rest)
 
 
-def _probes_due(phase: Gait, patrol: _ContinuousLinePatrol) -> int:
-    """Extra frames before the patrol's next one: while the gait being measured is under way."""
-    if not patrol.walking:
+def _probes_due(phase: Gait, patrol: _ContinuousLinePatrol, tracker: PondWalkTracker) -> int:
+    """Extra frames before the patrol's next one: while a stretch of the gait being measured is under way
+    without its speed yet."""
+    if not patrol.walking or not tracker.cruise_needs_frames(phase):
         return 0
-    if phase == "walk":
-        return PROBES_WALK
-    return PROBES_SPRINT if patrol.currently_sprinting else 0
+    return PROBES_WALK if phase == "walk" else PROBES_SPRINT
 
 
 def run_pond_walk_calibration(
@@ -197,7 +228,8 @@ def run_pond_walk_calibration(
         runtime.log(tracker.startup_line(), detail=True)
         runtime.log(
             f"走路标定开始：沿白线巡逻，先步行走 {STRETCHES_PER_GAIT} 段直道（走到拐角或终点为一段，转向或掉头后再走一段），"
-            f"再在 {STRETCHES_PER_GAIT} 段直道上奔跑，测量匀速，最长 {max_seconds:.0f} 秒；请勿操作键鼠。"
+            f"再在 {STRETCHES_PER_GAIT} 段直道上奔跑，测量匀速（各段速度相差较大时多走几段），最长 {max_seconds:.0f} 秒；"
+            "请勿操作键鼠。"
         )
         deadline = task_time.monotonic() + max_seconds
         phase: Gait = "walk"
@@ -206,34 +238,30 @@ def run_pond_walk_calibration(
         # Patrol `Shift` taps to sprint since a frame last showed sprint.
         sprint_taps = 0
         while not runtime.stopped:
-            if tracker.cruise_count(phase) >= STRETCHES_PER_GAIT:
+            if _gait_done(tracker, phase):
                 if phase == "sprint":
                     break
+                runtime.log(
+                    f"步行匀速已测 {tracker.cruise_count('walk')} 段直道（置信度 {tracker.gait_confidence('walk'):.2f}），"
+                    "开始在直道上奔跑。",
+                    detail=True,
+                )
                 phase = "sprint"
                 phase_start = tracker.counts.long_holds
-                runtime.log(f"步行匀速已测 {STRETCHES_PER_GAIT} 段直道，开始在直道上奔跑。", detail=True)
                 continue
             if tracker.counts.long_holds - phase_start >= MAX_STRAIGHTS_PER_GAIT:
-                if phase == "walk":
-                    runtime.log(
-                        f"走了 {MAX_STRAIGHTS_PER_GAIT} 段直道仍未测出 {STRETCHES_PER_GAIT} 段步行匀速"
-                        f"（测了 {tracker.cruise_count('walk')} 段），走路标定提前结束；{LOG_FILE_HINT}"
-                    )
-                else:
-                    runtime.log(
-                        f"走了 {MAX_STRAIGHTS_PER_GAIT} 段直道仍未测出 {STRETCHES_PER_GAIT} 段奔跑匀速"
-                        f"（测了 {tracker.cruise_count('sprint')} 段；直道太短跑不起来时常见），跳过奔跑的匀速标定。"
-                    )
+                runtime.log(_give_up_text(tracker, phase))
                 break
             if task_time.monotonic() >= deadline:
                 runtime.log(
-                    f"走路标定达到时长上限：匀速测了{_counts_text(tracker)}（各需 {STRETCHES_PER_GAIT} 段）。"
+                    f"走路标定达到时长上限：匀速测了{_counts_text(tracker)}；每种步态至少 {STRETCHES_PER_GAIT} 段、"
+                    f"置信度达到 {READY_CONFIDENCE:.2f} 才算标定完。"
                 )
                 break
             if tracker.failed:
                 runtime.log(f"走路模型内部出错，走路标定提前结束；{LOG_FILE_HINT}")
                 break
-            _probe(runtime, tracker, patrol, _probes_due(phase, patrol))
+            _probe(runtime, tracker, patrol, _probes_due(phase, patrol, tracker))
             frame = runtime.capture()
             if frame is None:
                 runtime.log("未获取到游戏画面，走路标定停止。")

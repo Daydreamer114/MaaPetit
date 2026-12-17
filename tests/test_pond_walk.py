@@ -267,26 +267,32 @@ def _long_holds(walker: _SimWalker, holds: list[tuple[str, float]], *, seed: int
 
 def _straights(
     walker: _SimWalker, count: int, *, probes: int, seconds: float = 3.6, jitter_s: float = 0.0, seed: int = 6
-) -> None:
-    """Straights walked from standing at the patrol's pace: a frame every 0.3 s (+/- `jitter_s`), each with
-    `probes` frames 0.08 s apart right before it, as the calibration task takes them."""
+) -> tuple[int, int]:
+    """Straights walked from standing at the patrol's pace, a frame every 0.3 s (+/- `jitter_s`); before one, while
+    the tracker wants them (`cruise_needs_frames`), `probes` more 0.08 s apart, as the calibration task takes them.
+    `(probe frames, patrol frames while walking)`."""
     rng = random.Random(seed)
+    taken = loops = 0
     for _ in range(count):
         walker.capture()
         walker.press()
         t0 = walker.clock()
         while walker.clock() < t0 + seconds:
-            # A capture takes 0.03 s; one 0.05 s on from a probe the next is 0.08 s later.
-            walker.clock.advance(0.3 + rng.uniform(-jitter_s, jitter_s) - 0.03 - 0.08 * probes)
-            for _ in range(probes):
+            # A capture takes 0.03 s.
+            walker.clock.advance(0.3 + rng.uniform(-jitter_s, jitter_s) - 0.03)
+            n = probes if walker.tracker.cruise_needs_frames("walk") else 0
+            for _ in range(n):
                 walker.capture()
-                walker.clock.advance(0.05)
+                walker.clock.advance(0.05)  # The next 0.08 s after this one.
             walker.capture()
+            taken += n
+            loops += 1
         walker.release()
         walker.clock.advance(0.1)
         walker.capture()
         walker.clock.advance(0.4)
         walker.capture()
+    return (taken, loops)
 
 
 # -- model ------------------------------------------------------------------------------------------------------
@@ -851,8 +857,12 @@ class PondWalkTrackerTests(unittest.TestCase):
         # tile, which tile is anyone's guess. A frame 0.08 s before each shows the shift outright and pins the speed.
         walker = _SimWalker(tracker_kwargs={"mode": "calibration"}, render=_tiled_view)
         tracker = walker.tracker
-        _straights(walker, 2, probes=1, jitter_s=0.02)
+        self.assertFalse(tracker.cruise_needs_frames("walk"))
+        taken, loops = _straights(walker, 2, probes=1, jitter_s=0.02)
         self.assertEqual(tracker.cruise_count("walk"), 2)
+        # Only until a straight's speed is found: the patrol then goes on at its own pace.
+        self.assertGreaterEqual(taken, 4)
+        self.assertLess(taken, loops - 6)
         self.assertAlmostEqual(tracker.params.walk.speed, 4.4, delta=0.03)
         self.assertTrue(tracker.model_ready)
         self.assertGreater(tracker.counts.restored, 0)
@@ -993,6 +1003,50 @@ class PondWalkTrackerTests(unittest.TestCase):
             self.assertFalse(other.profile_loaded)
             self.assertIn("不复用", other.profile_note)
             self.assertFalse(other.model_ready)
+
+    def test_a_view_change_found_while_calibrating_starts_the_profile_over_at_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pond.json"
+            saved = PondWalkProfile(
+                view=ViewSignature((1280, 720), tile_px=(100.0, 75.0), lattice_scale=1.0), params=TRUE_PARAMS
+            )
+            for seconds in (2.0, 2.5, 3.0):
+                saved.add_cruise("walk", seconds, 4.4 * seconds)
+            self.assertTrue(PondWalkProfileStore((1280, 720), path=path).save(saved))
+            for mode in ("patrol", "calibration"):
+                with self.subTest(mode=mode):
+                    logs: list[str] = []
+                    tracker = PondWalkTracker(
+                        content_size=(1280, 720),
+                        store=PondWalkProfileStore((1280, 720), path=path),
+                        mode=mode,
+                        log=logs.append,
+                    )
+                    self.assertTrue(tracker.profile_loaded)
+                    self.assertEqual(tracker.gait_confidence("walk"), 1.0)
+                    # The tiles of this view are 20% farther apart than where the profile was learned.
+                    tracker.position.lattice_ratios = [1.2] * 6
+                    tracker._check_lattice()
+                    self.assertEqual(len(logs), 1)
+                    self.assertIn("走路标定档案与当前视角不一致（", logs[0])
+                    if mode == "patrol":
+                        # Pond fishing keeps the profile aside until the end and does not use it.
+                        self.assertTrue(logs[0].endswith("本次结束后按新视角重新建立档案。"))
+                        self.assertIsNotNone(tracker.mismatch_reason)
+                        self.assertFalse(tracker.gait_ready("walk"))
+                        self.assertEqual(tracker.gait_confidence("walk"), 1.0)
+                        continue
+                    # Calibrating goes on from its own data alone: the confidence it waits for is that it saves.
+                    self.assertTrue(logs[0].endswith("改为只用本次标定的数据重新建立档案。"))
+                    self.assertIsNone(tracker.mismatch_reason)
+                    self.assertFalse(tracker.profile_loaded)
+                    self.assertEqual(tracker.profile.cruise_speeds("walk"), [])
+                    self.assertEqual(tracker.gait_confidence("walk"), 0.0)
+                    tracker._check_lattice()
+                    self.assertEqual(len(logs), 1)
+                    self.assertTrue(
+                        any(line.endswith("，已按新视角只用本次的数据重新建立档案。") for line in tracker.summary_lines())
+                    )
 
     def test_nothing_to_save_without_learnable_runs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1413,21 +1467,29 @@ class _FakePatrol:
 
 class _FakeWalkModel:
     """The walk model as the calibration loop meets it: a straight ends where the character stands (a corner), with
-    a steady stretch of each gait walked in for `frames_per_stretch` (per gait) patrol frames in a row."""
+    a steady stretch of each gait walked in for `frames_per_stretch` (per gait) patrol frames in a row, which wants
+    extra frames until it has that many. The confidence of a gait is 0.4 a stretch (their speeds agree) unless
+    `confidences` gives it, per gait, by how many stretches were taken."""
 
     def __init__(
-        self, game: _SprintGame | None = None, *, frames_per_stretch: int = 3, sprint_frames_per_stretch: int = 3
+        self,
+        game: _SprintGame | None = None,
+        *,
+        frames_per_stretch: int = 3,
+        sprint_frames_per_stretch: int = 3,
+        confidences: dict[str, tuple[float, ...]] | None = None,
     ) -> None:
         self.game = game
         self.failed = False
         self.need = {"walk": frames_per_stretch, "sprint": sprint_frames_per_stretch}
+        self.confidences = confidences or {}
         self.counts = SimpleNamespace(long_holds=0)
         self.stretches = {"walk": 0, "sprint": 0}
         self.sprint_readings: list[bool] = []
         self.observed = 0
         # Per patrol frame: (frames taken right before it for the walk model alone, walking, sprinting, walk
-        # stretches so far).
-        self.frames: list[tuple[int, bool, bool, int]] = []
+        # stretches so far, whether extra frames were wanted for walking and for sprinting).
+        self.frames: list[tuple[int, bool, bool, int, bool, bool]] = []
         self._probes = 0
         self._streak = 0
         self._streak_gait = "walk"
@@ -1455,7 +1517,8 @@ class _FakeWalkModel:
         game = self.game
         walking = game is not None and game.walking
         sprinting = game is not None and game.sprinting
-        self.frames.append((self._probes, walking, sprinting, self.stretches["walk"]))
+        wanted = (self.cruise_needs_frames("walk"), self.cruise_needs_frames("sprint"))
+        self.frames.append((self._probes, walking, sprinting, self.stretches["walk"], *wanted))
         self._probes = 0
         if not walking:
             self._end_streak()
@@ -1472,6 +1535,14 @@ class _FakeWalkModel:
 
     def cruise_count(self, gait: str) -> int:
         return self.stretches[gait]
+
+    def gait_confidence(self, gait: str) -> float:
+        taken = self.stretches[gait]
+        given = self.confidences.get(gait, ())
+        return given[taken] if taken < len(given) else min(1.0, 0.4 * taken)
+
+    def cruise_needs_frames(self, gait: str) -> bool:
+        return self._on_straight and self._streak_gait == gait and 0 < self._streak < self.need[gait]
 
     def note_step(self, _status: str) -> None:
         pass
@@ -1520,14 +1591,17 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
         self.assertEqual(pwc._normalize_action(None), "calibrate")
         self.assertEqual(pwc._normalize_action("other"), "calibrate")
 
-    def test_probe_frames_come_while_the_gait_measured_is_under_way(self) -> None:
-        patrol = SimpleNamespace(walking=False, currently_sprinting=False)
-        self.assertEqual(pwc._probes_due("walk", patrol), 0)  # type: ignore[arg-type]
+    def test_probe_frames_come_while_a_stretch_wants_them(self) -> None:
+        patrol = SimpleNamespace(walking=False)
+        wanted: set[str] = {"walk"}
+        tracker = SimpleNamespace(cruise_needs_frames=lambda gait: gait in wanted)
+        self.assertEqual(pwc._probes_due("walk", patrol, tracker), 0)  # type: ignore[arg-type]
         patrol.walking = True
-        self.assertEqual(pwc._probes_due("walk", patrol), pwc.PROBES_WALK)  # type: ignore[arg-type]
-        self.assertEqual(pwc._probes_due("sprint", patrol), 0)  # type: ignore[arg-type]
-        patrol.currently_sprinting = True
-        self.assertEqual(pwc._probes_due("sprint", patrol), pwc.PROBES_SPRINT)  # type: ignore[arg-type]
+        self.assertEqual(pwc._probes_due("walk", patrol, tracker), pwc.PROBES_WALK)  # type: ignore[arg-type]
+        self.assertEqual(pwc._probes_due("sprint", patrol, tracker), 0)  # type: ignore[arg-type]
+        wanted = {"sprint"}
+        self.assertEqual(pwc._probes_due("sprint", patrol, tracker), pwc.PROBES_SPRINT)  # type: ignore[arg-type]
+        self.assertEqual(pwc._probes_due("walk", patrol, tracker), 0)  # type: ignore[arg-type]
 
     def test_walks_two_straights_then_sprints_two(self) -> None:
         game = _SprintGame(_FakeClock(), sprinting=True)  # Still sprinting from before the task.
@@ -1541,20 +1615,21 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
         # Every `Shift` tap went out while walking: one to leave sprint for the walking part, one to sprint on each
         # straight after (standing at a corner leaves sprint).
         self.assertEqual(game.taps, [(False, True)] + [(True, True)] * n)
-        # Probe frames right before the patrol's: while walking at first, then only while sprinting.
-        for probes, walking, sprinting, walks in model.frames:
-            if not walking:
-                expected = 0
-            elif walks < n:
-                expected = pwc.PROBES_WALK
+        # Probe frames right before the patrol's while a stretch of the gait measured wants them, and only then.
+        for probes, walking, _sprinting, walks, walk_wanted, sprint_wanted in model.frames:
+            if walks < n:
+                expected = pwc.PROBES_WALK if walking and walk_wanted else 0
             else:
-                expected = pwc.PROBES_SPRINT if sprinting else 0
+                expected = pwc.PROBES_SPRINT if walking and sprint_wanted else 0
             self.assertEqual(probes, expected)
-        self.assertTrue(any(probes == pwc.PROBES_SPRINT for probes, *_ in model.frames))
+        counts = [probes for probes, *_ in model.frames]
+        self.assertIn(pwc.PROBES_WALK, counts)
+        self.assertIn(pwc.PROBES_SPRINT, counts)
+        self.assertTrue(any(walking and probes == 0 for probes, walking, *_ in model.frames[2:]))
         # The glow of every frame reached the walk model.
         self.assertEqual(len(model.sprint_readings), model.observed)
         detail = [text for text, file_only in logs if file_only]
-        self.assertIn(f"步行匀速已测 {n} 段直道，开始在直道上奔跑。", detail)
+        self.assertIn(f"步行匀速已测 {n} 段直道（置信度 0.80），开始在直道上奔跑。", detail)
         shown = [text for text, file_only in logs if not file_only]
         self.assertEqual(len(shown), 2)
         self.assertTrue(
@@ -1575,6 +1650,22 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
         self.assertEqual(game.taps, [(True, True)] * (pwc.MAX_SPRINT_TOGGLES + 1))
         self.assertIn(("多次按 Shift 都没有进入奔跑，跳过奔跑的匀速标定。", False), logs)
         self.assertEqual(model.stretches, {"walk": pwc.STRETCHES_PER_GAIT, "sprint": 0})
+
+    def test_a_gait_whose_stretches_disagree_walks_more_straights(self) -> None:
+        n = pwc.STRETCHES_PER_GAIT
+        game = _SprintGame(_FakeClock())
+        # The first two walking stretches disagree (0.30 < 0.50); a third that agrees with one of them settles it.
+        model = _FakeWalkModel(game, confidences={"walk": (0.0, 0.4, 0.3), "sprint": (0.0, 0.4, 0.3, 0.45)})
+        runtime, adapter, logs, stack = _calibration_harness(game, model)
+        with stack:
+            self.assertTrue(pwc.run_pond_walk_calibration(runtime, adapter, {}))  # type: ignore[arg-type]
+        self.assertEqual(model.stretches, {"walk": n + 1, "sprint": n + 2})
+        self.assertEqual(model.counts.long_holds, 2 * n + 3)
+        detail = [text for text, file_only in logs if file_only]
+        self.assertIn(f"步行匀速已测 {n + 1} 段直道（置信度 1.00），开始在直道上奔跑。", detail)
+        shown = [text for text, file_only in logs if not file_only]
+        self.assertEqual(len(shown), 2)
+        self.assertIn("（各段速度相差较大时多走几段）", shown[0])
 
     def test_a_gait_is_given_up_after_straights_without_its_stretches(self) -> None:
         limit, n = pwc.MAX_STRAIGHTS_PER_GAIT, pwc.STRETCHES_PER_GAIT
@@ -1606,6 +1697,30 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
             logs,
         )
 
+    def test_a_gait_is_given_up_after_straights_whose_speeds_keep_disagreeing(self) -> None:
+        limit = pwc.MAX_STRAIGHTS_PER_GAIT
+        low = (0.0, 0.4) + (0.3,) * 20
+        for gait, then in (("walk", f"走路标定提前结束；{pwc.LOG_FILE_HINT}"), ("sprint", "不再继续测奔跑。")):
+            with self.subTest(gait=gait):
+                game = _SprintGame(_FakeClock())
+                model = _FakeWalkModel(game, confidences={gait: low})
+                runtime, adapter, logs, stack = _calibration_harness(game, model)
+                with stack:
+                    self.assertTrue(pwc.run_pond_walk_calibration(runtime, adapter, {}))  # type: ignore[arg-type]
+                before = 0 if gait == "walk" else pwc.STRETCHES_PER_GAIT
+                self.assertEqual(model.counts.long_holds, before + limit)
+                label = "步行" if gait == "walk" else "奔跑"
+                self.assertIn(
+                    (
+                        f"走了 {limit} 段直道，{label}匀速测了 {model.stretches[gait]} 段，各段速度相差较大"
+                        f"（置信度 0.30，不足 0.50），{then}",
+                        False,
+                    ),
+                    logs,
+                )
+                if gait == "walk":
+                    self.assertEqual(game.taps, [])
+
     def test_the_time_limit_says_how_many_stretches_were_measured(self) -> None:
         game = _SprintGame(_FakeClock())
         model = _FakeWalkModel()  # Never sees a steady stretch, nor a straight.
@@ -1614,7 +1729,14 @@ class PondWalkCalibrationTaskTests(unittest.TestCase):
             self.assertTrue(pwc.run_pond_walk_calibration(runtime, adapter, {"max_seconds": 1}))  # type: ignore[arg-type]
         self.assertGreaterEqual(game.clock(), pwc.MIN_MAX_SECONDS)
         n = pwc.STRETCHES_PER_GAIT
-        self.assertIn((f"走路标定达到时长上限：匀速测了步行 0 段、奔跑 0 段（各需 {n} 段）。", False), logs)
+        self.assertIn(
+            (
+                f"走路标定达到时长上限：匀速测了步行 0 段（置信度 0.00）、奔跑 0 段（置信度 0.00）；每种步态至少 {n} 段、"
+                "置信度达到 0.50 才算标定完。",
+                False,
+            ),
+            logs,
+        )
 
     def test_view_and_reset(self) -> None:
         logs: list[tuple[str, bool]] = []
