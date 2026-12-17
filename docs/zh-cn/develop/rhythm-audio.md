@@ -32,8 +32,8 @@ GameAudioCapture：游戏进程回环（系统不支持时为默认播放设备�
   -> 检测线程：300-6000 Hz 带通 -> A/W/D 与 whoosh 模板 NCC -> 弱音 HPSS 复核
   -> 3-2-1 倒数 beep 给出初始 beat_period 与 beat_zero（拍子时钟）
   -> whoosh 标记 LISTEN 小节起点；每个新的有效 whoosh 以递减权重（0.3 到 0.01）融合进拍长
-  -> banner_phase() 用拍子时钟给出 LISTEN/PLAY，有效 whoosh 在 0.3 s 容差内重锚相位
-  -> 每个 PLAY 开始时按 whoosh 推导的 bar 取 LISTEN 音符，吸附到拍子网格（每拍 4 格）
+  -> banner_phase() 从首个有效 whoosh 起用拍子时钟给出 LISTEN/PLAY，有效 whoosh 在 0.3 s 容差内重锚相位
+  -> 每个 PLAY 开始时从拍子时钟的 LISTEN 起点按 whoosh 推导的 bar 取 LISTEN 音符，吸附到拍子网格（每拍 4 格）
   -> 按键排程使用 whoosh 拟合出的标准 bar，修正合成相位间隔的抖动
   -> 沿用 t_play + offset + replay_bias 的调度与按键
 ```
@@ -111,18 +111,20 @@ uv run --no-project --with numpy==1.26.4 --with scipy==1.13.1 python tests/fixtu
   - 观测以权重 `w` 融入当前拍长：`beat_period += w * (obs - beat_period)`。
   - 权重曲线为 `w = 0.01 + 0.29 * (1 - s^3)`，其中 `s = min(1, 小节数 / 34)`：开局 0.3，第 17 小节约 0.264，第 30 小节约 0.10，第 34 小节（约第 17 轮）降到 0.01，之后保持 0.01。
   - 每个 whoosh 只处理一次。3-2-1 只提供拍数和初始相位。
+- 合成相位从第一个有效 whoosh 自身的时间起算。会话入口的 banner 帧只用来进入挑战：常驻辅助每 0.1 s 轮询一次，加上截屏和识别，banner 通常比 whoosh 晚 50–150 ms 才被识别，每场都不同。从 banner 帧起算时，这段延迟会加到整场每一次按键上（实机一场约 130 ms），所以它只写进日志。
 - 每个有效 whoosh 到达时，把合成相位重锚到它预测的 LISTEN 起点。只有与拍子时钟预测的偏差不超过 `PHASE_ANCHOR_TOL = 0.3 s` 时才接受，用来拒绝 whoosh 形状的误检。漏检段在两个锚点之间按修正后的拍长自由运行。
 - 每个回合的格数由 `beats = round(bar / beat_period)` 决定：4/4 和 4/2 都是 4 拍，16 格；2/4 是 8 格；3/4 是 12 格。4/2 那首只是小节更短，拍子结构不变。
 - 默认 `bar = 2.181 s`；检测器拿到两个 whoosh 后，用间隔中位数反推并更新 bar。
-- 每个 PLAY 开始时，按当前 `t_listen` 取 LISTEN 音符，窗口长度用 whoosh 推导出的 bar，而不是合成相位的间隔；`_refresh_beat()` 把 `beat_zero` 锚到离窗口起点最近的有效 whoosh（当前 whoosh 漏检时自然退回上一条格线），而不是直接取最新的 whoosh。
+- 每个 PLAY 开始时取 LISTEN 音符。窗口起点吸附到拍子时钟上离 `t_listen` 最近的 LISTEN 起点：`t_listen` 是会话发现切换的时间（首轮是 banner 帧，之后是相位轮询），总比真实起点晚一点，不吸附时落在第一拍上的音符会被挤出窗口。窗口长度用 whoosh 推导出的 bar，合成相位的间隔会抖动，不用来定窗口；`_refresh_beat()` 把 `beat_zero` 锚到离窗口起点最近的有效 whoosh，当前 whoosh 漏检时自然退回上一条格线，不会误用更新的 whoosh。
 - 按键排程使用 whoosh 拟合出的标准 bar。`t_play - t_listen` 是合成相位的间隔，相位在小节中途重锚或轮询抖动时会变化（实测 2.75–2.88 s，真值 2.82 s）。直接拿它当 PLAY 的 bar 长度，会让整个小节的音符整体提前或延后。现在用 `bar_period`（拍子时钟推得的 bar）替换这个间隔，谱面 offset 加上 `bar_period - bar_dur` 的修正；PLAY 期间晚到的音符同样修正。
 - 过滤后的音符吸附到拍子网格（`beat_zero + k * beat_period / 4`），点击使用格点时间；没有 3-2-1 的中途进场才退回 `bar / 4` 网格。吸附只消除检测抖动，不做全局时移。
 - 只有带 LISTEN 音符的 whoosh 才用于建立和重锚合成相位，音乐里的 whoosh 形状误检不会凭空造出回合。锚定之后相位跟随修正后的拍子时钟，连续漏检 whoosh 不会中断会话。
 - 会话结束由音频活动判定：连续 3 个小节没有检出任何音符（庆祝或回到大厅）时，`banner_phase()` 返回 `None`，再按 4.2 s 无相位超时退出。
 - 单个异常的小节间隔（漏检导致 2–3 倍 bar）会被替换：音频模式用 `beat_period × 4`，视觉模式用最近几个小节的中位数。修正 `t_listen` 后再取谱面，异常值不进入 `bar_durations`。
 - PLAY 开始时还没有检出音符的回合，由 `round_notes()` 找最近的 whoosh；whoosh 漏检时按上一个锚点加 bar 外推。
-- 音符偏移为 `note.t - whoosh`，与采集的绝对时钟无关：whoosh 与音符都按音频块的 `t`（`time.perf_counter()` 时钟）换算，同一段连续音频内的时间差精确到采样。
-- 会话时钟（帧时间、相位与按键排程）使用 `time.perf_counter()`，与音频块的 `t` 是同一个时钟。Windows 上 Python 3.12 的 `time.monotonic()` 每 15.6 ms 才走一格，按键时间会随之抖动。
+- 会话时钟（帧时间、相位与按键排程）使用 `time.perf_counter()`，与音频块的 `t` 是同一个时钟，`clock_offset` 恒为 0。Windows 上 Python 3.12 的 `time.monotonic()` 每 15.6 ms 才走一格，按键时间会随之抖动。
+- 谱面 offset 相对 `t_listen` 计算，排程时加在 `t_play` 上，再加 `bar_period - bar_dur` 的修正，两次轮询的时机正好抵消：按键时间等于 `note.t + bar_period + AUDIO_REPLAY_BIAS`，即示范音之后一个标准 bar 再加 bias，与 banner 识别延迟和相位轮询都无关。音符时间按音频块的 `t` 换算，同一段连续音频内的时间差精确到采样。
+- 从 LISTEN banner 进场时，详细日志记一次 banner 比首个 whoosh 晚多少；每轮记一次按键实际按下时间相对计划时间的平均与最晚偏差，以及发键耗时，用来核对按键是否按计划落下。
 - 两条链路的按键落点由 replay bias 对齐：视觉为 `DEFAULT_REPLAY_BIAS = -0.055 s`，音频为 `AUDIO_REPLAY_BIAS = -0.0175 s`，后者等于视觉 bias 加上姿态分类器约 37.5 ms 的滞后。
 - PLAY 期间新检出的音符按 offset 插入待点击列表，插入位置不会早于已经点击的游标。
 
@@ -202,8 +204,8 @@ uv run --frozen pytest tests/test_rhythm_dsp.py tests/test_rhythm_audio.py tests
 
 - `test_rhythm_dsp.py`：`rhythm_dsp.py` 与 scipy 参考数据逐项比对，包括流式与整段一致、HPSS 中值网络与 `np.median` 一致、各种 WAV 格式。
 - `test_rhythm_audio.py`：模板、HPSS、NCC、流式检测的确定性与重置、回合字符串、曲目切分、3-2-1 拍子时钟与动态格数。
-- `test_rhythm_audio_runtime.py`：在假采集上验证读游标的预卷与跟读、结束会话与采集中断时检测线程退出、丢失音频补静音、3-2-1 时间轴、谱面窗口与最近 whoosh 锚点、拍子重锚与 0.3 s 容差、whoosh 加权拍长、无截屏的相位时钟。
-- `test_rhythm_vision.py`：视觉解析与调度、音频谱面与晚到音符补入、音频独占模式、异常小节替换、相位时钟中断后退出、标准 bar 按键排程，以及音频不可用时整场改用视觉。
+- `test_rhythm_audio_runtime.py`：在假采集上验证读游标的预卷与跟读、结束会话与采集中断时检测线程退出、丢失音频补静音、3-2-1 时间轴、谱面窗口与最近 whoosh 锚点、谱面窗口吸附到 LISTEN 起点、拍子重锚与 0.3 s 容差、whoosh 加权拍长、无截屏的相位时钟及其从首个有效 whoosh 起算。
+- `test_rhythm_vision.py`：视觉解析与调度、音频谱面与晚到音符补入、音频独占模式、异常小节替换、相位时钟中断后退出、标准 bar 按键排程、banner 延迟与每轮按键偏差日志，以及音频不可用时整场改用视觉。
 
 离线验证使用一局困难曲的实机录屏（13 个回合）：谱面 13/13 回合、47 个音符与手工核对表逐格一致。
 

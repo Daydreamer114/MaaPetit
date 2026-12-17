@@ -195,6 +195,21 @@ class TestRuntimeSession(unittest.TestCase):
         self.assertFalse(capture.readers[1].closed)
         rt.end_session()
 
+    def test_a_new_session_restarts_the_phase_clock(self) -> None:
+        rt, _capture = _started_runtime()
+        rt.initial_ts = 10.13
+        rt.detector.whooshes = [10.0]
+        rt.detector.notes = [Note(10.5, "A", 0.9)]
+        self.assertEqual(rt.banner_phase(10.6), "LISTEN")
+        self.assertIsNotNone(rt.banner_delay)
+        try:
+            self.assertTrue(rt.begin_session(20.0))
+            self.assertIsNone(rt.clock_offset)
+            self.assertIsNone(rt.banner_delay)
+            self.assertIsNone(rt.banner_phase(20.1))  # no whoosh in this session yet
+        finally:
+            rt.end_session()
+
     def test_countdown_is_searched_on_one_timeline(self) -> None:
         rt, capture = _started_runtime()
         now = time.perf_counter()
@@ -470,9 +485,50 @@ class TestRuntimeRoundNotes(unittest.TestCase):
         self.assertIsNone(rt.banner_phase(10.0))
         rt.detector.whooshes = [10.0]  # no note in its LISTEN bar yet: not valid
         self.assertIsNone(rt.banner_phase(10.2))
+        self.assertIsNone(rt.clock_offset)
         rt.detector.notes = [Note(10.5, "A", 0.9)]
         self.assertEqual(rt.banner_phase(10.6), "LISTEN")
-        self.assertAlmostEqual(rt.clock_offset, 0.6, delta=1e-9)
+        self.assertEqual(rt.clock_offset, 0.0)
+        self.assertEqual(rt._phase_origin, 10.0)
+        self.assertIsNone(rt.banner_delay)  # no banner frame time was given
+
+    def test_phase_starts_at_the_whoosh_not_the_banner_frame(self) -> None:
+        # The resident loop saw the banner 130 ms after the whoosh. Timing the phase
+        # from that frame would make every press of the session 130 ms late.
+        rt = rar.RhythmAudioRuntime(bar=2.0)
+        rt.initial_ts = 10.13
+        rt.beat_period = 0.5
+        rt.detector.whooshes = [10.0]
+        rt.detector.notes = [Note(10.5, "A", 0.9)]
+
+        self.assertEqual(rt.banner_phase(10.6), "LISTEN")
+        self.assertEqual(rt.clock_offset, 0.0)
+        self.assertAlmostEqual(rt.banner_delay, 0.13, delta=1e-9)
+        self.assertEqual(rt.banner_phase(11.99), "LISTEN")
+        self.assertEqual(rt.banner_phase(12.01), "PLAY")
+
+    def test_session_chart_window_starts_at_the_listen_start(self) -> None:
+        # The session notices each LISTEN bar a little late (round 1 at the banner
+        # frame, later rounds at a phase poll); a note on the first beat must stay in
+        # the chart all the same.
+        rt = rar.RhythmAudioRuntime(bar=2.0)
+        rt.initial_ts = 10.13
+        rt.beat_period = 0.5
+        rt.detector.whooshes = [10.0]  # the round-2 whoosh at 14.0 is missed
+        rt.detector.notes = [
+            Note(10.01, "W", 0.9),
+            Note(11.5, "A", 0.9),
+            Note(14.01, "D", 0.9),
+        ]
+        self.assertEqual(rt.banner_phase(10.6), "LISTEN")
+
+        first = rt.notes_for_session(10.13, 2.0)
+        self.assertEqual([n.key for n in first], ["W", "A"])
+        self.assertAlmostEqual(first[0].t, 10.0, delta=1e-9)
+
+        second = rt.notes_for_session(14.012, 2.0)
+        self.assertEqual([n.key for n in second], ["D"])
+        self.assertAlmostEqual(second[0].t, 14.0, delta=1e-9)
 
     def test_banner_phase_survives_missed_whooshes(self) -> None:
         rt = rar.RhythmAudioRuntime(bar=2.0)

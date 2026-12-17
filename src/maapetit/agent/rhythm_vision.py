@@ -74,7 +74,9 @@ class RhythmAudioSource(Protocol):
     """The audio side of a session (``rhythm_audio_runtime.RhythmAudioRuntime``).
 
     Note times are on the audio clock; ``clock_offset`` (session clock minus audio
-    clock) is known once ``banner_phase`` has aligned the first whoosh.
+    clock) is known once ``banner_phase`` has started the phase clock at the first
+    valid whoosh. ``banner_delay`` is how long after that whoosh the session's first
+    banner frame came, for logs.
     """
 
     @property
@@ -83,6 +85,8 @@ class RhythmAudioSource(Protocol):
     def error(self) -> str | None: ...
     @property
     def clock_offset(self) -> float | None: ...
+    @property
+    def banner_delay(self) -> float | None: ...
     @property
     def bar_period(self) -> float | None: ...
     def begin_session(self, initial_ts: float | None = None) -> bool: ...
@@ -1056,8 +1060,9 @@ def run_rhythm_session(
     pending_notes: list[RhythmNote] = []
     next_note_idx = 0
     note_source = "视觉"
-    # The current round's audio chart: LISTEN start on the session clock, its whoosh on
-    # the audio clock, and the bar the notes were looked up with.
+    # The current round's audio chart: LISTEN start on the session clock, the same time
+    # on the audio clock (chart offsets count from it), and the bar the notes were
+    # looked up with.
     round_whoosh: float | None = None
     round_bar: float | None = None
     round_start: float | None = None
@@ -1066,6 +1071,8 @@ def run_rhythm_session(
     rounds = 0
     notes_played = 0
     bar_durations: list[float] = []
+    # This round's foreground key-downs: (delivered minus planned, time to deliver).
+    press_timing: list[tuple[float, float]] = []
 
     def _append_audio_notes() -> None:
         """Pick up LISTEN notes the detector resolves after PLAY has started.
@@ -1107,6 +1114,54 @@ def run_rhythm_session(
             pending_notes.insert(pos, RhythmNote(offset=offset, key=n.key, kind="AUDIO"))
             known.add(key)
 
+    def _audio_round_chart(source: RhythmAudioSource, listen_start: float, bar_dur: float) -> list[RhythmNote]:
+        """Chart of the LISTEN bar the session saw start at ``listen_start``, from audio.
+
+        Also sets the round state that ``_append_audio_notes`` extends while PLAY runs.
+        """
+        nonlocal round_whoosh, round_bar, round_start, round_bar_correction
+        round_whoosh = None
+        round_bar = None
+        round_start = None
+        round_bar_correction = 0.0
+        # The entry banner only times the first whoosh when the session entered on
+        # LISTEN; log that delay in round 1.
+        if rounds == 0 and initial_phase == "LISTEN" and log_fn is not None:
+            banner_delay = source.banner_delay
+            if banner_delay is not None:
+                log_fn(
+                    f"节奏挑战：横幅比首个 whoosh 晚 {banner_delay * 1000:.0f}ms "
+                    "识别（按键按音频时钟，不受影响）。"
+                )
+        try:
+            clock_offset = source.clock_offset
+            canonical_bar = source.bar_period
+            if canonical_bar is None or canonical_bar <= 0.0:
+                canonical_bar = bar_dur
+            # t_play - t_listen (bar_dur) is the synthetic phase interval and jitters
+            # when the phase re-anchors mid-bar; schedule clicks against the canonical
+            # whoosh-fitted bar instead.
+            round_bar_correction = float(canonical_bar) - bar_dur
+            det_notes = source.notes_for_session(listen_start, bar_dur)
+            if not det_notes or clock_offset is None:
+                return []
+            whoosh_t = listen_start - clock_offset
+            round_whoosh = whoosh_t
+            round_bar = bar_dur
+            round_start = listen_start
+            shift = audio_bias - replay_bias
+            return [
+                RhythmNote(
+                    offset=(n.t - whoosh_t) + shift + round_bar_correction,
+                    key=n.key,
+                    kind="AUDIO",
+                )
+                for n in det_notes
+            ]
+        except Exception:
+            round_bar_correction = 0.0
+            return []
+
     def _record_host(frame: Frame, ts: float) -> None:
         nonlocal prev_motion_crop
         crop = vision.extract_host_crop(frame)
@@ -1137,17 +1192,20 @@ def run_rhythm_session(
             )
         )
 
-    def _tap_key(key: str) -> bool:
+    def _tap_key(key: str, target_t: float) -> bool:
         vk = VK_MAP.get(key)
         if vk is None or is_stopped():
             return False
         if adapter.foreground():
+            posted_at = now_fn()
             down_job = controller.post_key_down(vk).wait()
             if not down_job.succeeded:
                 return False
+            down_at = now_fn()
+            press_timing.append((down_at - target_t, down_at - posted_at))
             try:
                 _precision_wait(
-                    now_fn() + RHYTHM_KEY_HOLD_SEC,
+                    down_at + RHYTHM_KEY_HOLD_SEC,
                     now_fn=now_fn,
                     sleep_fn=sleep_fn,
                     is_stopped=is_stopped,
@@ -1185,7 +1243,20 @@ def run_rhythm_session(
     # note is pending, so a long gap between notes cannot skip a phase change.
     AUDIO_POLL_SEC = 0.10
 
+    def _log_press_timing() -> None:
+        """Log how this round's key-downs landed against their plan (audio mode)."""
+        if press_timing and audio_active and log_fn is not None:
+            lates = [late for late, _ in press_timing]
+            send = sum(sent for _, sent in press_timing) / len(press_timing)
+            log_fn(
+                f"节奏挑战第 {rounds} 轮：{len(lates)} 次按键相对计划平均 "
+                f"{sum(lates) / len(lates) * 1000:+.0f}ms，最晚 {max(lates) * 1000:+.0f}ms"
+                f"（发键平均 {send * 1000:.0f}ms）。"
+            )
+        press_timing.clear()
+
     def _result(outcome: str) -> RhythmSessionResult:
+        _log_press_timing()
         return _finish(RhythmSessionResult(
             rounds=rounds,
             notes_played=notes_played,
@@ -1207,7 +1278,7 @@ def run_rhythm_session(
             target_t = t_play + note.offset + replay_bias
             rem = target_t - now_fn()
             if rem <= 0.002:
-                if _tap_key(note.key):
+                if _tap_key(note.key, target_t):
                     notes_played += 1
                 next_note_idx += 1
                 continue
@@ -1220,7 +1291,7 @@ def run_rhythm_session(
                     real_clock=real_clock,
                 ):
                     break
-                if _tap_key(note.key):
+                if _tap_key(note.key, target_t):
                     notes_played += 1
                 next_note_idx += 1
                 continue
@@ -1263,6 +1334,7 @@ def run_rhythm_session(
             last_verified_banner_at = ts
             if fast_phase != phase and (ts - phase_entered_at) >= MIN_BAR_SWITCH_SEC:
                 if fast_phase == "LISTEN":
+                    _log_press_timing()
                     phase = "LISTEN"
                     t_listen = ts
                     phase_entered_at = ts
@@ -1295,44 +1367,11 @@ def run_rhythm_session(
                         sample_count = len(listen_samples)
                         eff_fps = (sample_count / raw_bar_dur) if raw_bar_dur > 0.1 else 0.0
                         cal_delta = 0.0
-                        round_whoosh = None
-                        round_bar = None
-                        round_start = None
-                        round_bar_correction = 0.0
                         if audio_active and audio is not None:
-                            audio_chart: list[RhythmNote] = []
-                            try:
-                                clock_offset = audio.clock_offset
-                                canonical_bar = audio.bar_period
-                                if canonical_bar is None or canonical_bar <= 0.0:
-                                    canonical_bar = bar_dur
-                                # t_play - t_listen (bar_dur) is the synthetic phase
-                                # interval and jitters when the phase re-anchors
-                                # mid-bar; schedule clicks against the canonical
-                                # whoosh-fitted bar instead.
-                                round_bar_correction = float(canonical_bar) - bar_dur
-                                det_notes = audio.notes_for_session(t_listen, bar_dur)
-                                if det_notes and clock_offset is not None:
-                                    whoosh_t = t_listen - clock_offset
-                                    round_whoosh = whoosh_t
-                                    round_bar = bar_dur
-                                    round_start = t_listen
-                                    shift = audio_bias - replay_bias
-                                    audio_chart = [
-                                        RhythmNote(
-                                            offset=(n.t - whoosh_t) + shift + round_bar_correction,
-                                            key=n.key,
-                                            kind="AUDIO",
-                                        )
-                                        for n in det_notes
-                                    ]
-                            except Exception:
-                                audio_chart = []
-                                round_bar_correction = 0.0
                             # Audio mode is exclusive: host poses are not parsed and the
                             # vision chart is never used. Late notes can still be
                             # appended while PLAY runs.
-                            pending_notes = audio_chart
+                            pending_notes = _audio_round_chart(audio, t_listen, bar_dur)
                             note_source = "音频"
                         else:
                             pending_notes = parse_listen_notes(listen_samples, t_listen, t_play)

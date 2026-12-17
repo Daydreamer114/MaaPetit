@@ -1,6 +1,7 @@
 """Offline regression tests for rhythm challenge vision and beat-replay timing."""
 from __future__ import annotations
 
+from collections.abc import Callable
 import unittest
 from collections import deque
 from pathlib import Path
@@ -937,6 +938,7 @@ class _FakeAudio:
 
     beat_period: float | None = None
     bar_period: float | None = None
+    banner_delay: float | None = None
 
     def __init__(
         self,
@@ -989,8 +991,15 @@ def _virtual_sleep(clock: list[float]):
     return sleep
 
 
-def _run_audio_session(clock: list[float], audio: _FakeAudio) -> tuple[rv.RhythmSessionResult, _FakeController]:
-    controller = _FakeController(clock)
+def _run_audio_session(
+    clock: list[float],
+    audio: _FakeAudio,
+    *,
+    controller: _FakeController | None = None,
+    log_fn: Callable[[str], None] | None = None,
+) -> tuple[rv.RhythmSessionResult, _FakeController]:
+    if controller is None:
+        controller = _FakeController(clock)
     res = rv.run_rhythm_session(
         _FakeAdapter(),
         controller,
@@ -1003,11 +1012,47 @@ def _run_audio_session(clock: list[float], audio: _FakeAudio) -> tuple[rv.Rhythm
         initial_frame={"phase": "LISTEN"},
         initial_ts=100.0,
         audio=audio,
+        log_fn=log_fn,
     )
     return res, controller
 
 
 class TestRhythmSessionAudioChart(unittest.TestCase):
+    def test_audio_session_logs_banner_delay_once_and_press_timing_per_round(self) -> None:
+        clock = [100.0]
+
+        class RoundAudio(_FakeAudio):
+            def notes_for_session(self, start: float, bar: float) -> list[AudioNote]:
+                return [AudioNote(start + 0.4, "W", 0.90), AudioNote(start + 0.6, "D", 0.90)]
+
+        class SlowController(_FakeController):
+            def post_key_down(self, vk: int):
+                job = super().post_key_down(vk)
+                self.clock[0] += 0.004  # the key-down takes 4 ms to deliver
+                return job
+
+        audio = RoundAudio(
+            clock,
+            [(101.60, "LISTEN"), (103.20, "PLAY"), (104.80, "LISTEN"), (106.40, "PLAY")],
+        )
+        audio.banner_delay = 0.129
+        logs: list[str] = []
+        res, _ = _run_audio_session(clock, audio, controller=SlowController(clock), log_fn=logs.append)
+
+        self.assertEqual(res.rounds, 2)
+        self.assertEqual(res.notes_played, 4)
+        self.assertEqual(
+            [line for line in logs if "横幅" in line],
+            ["节奏挑战：横幅比首个 whoosh 晚 129ms 识别（按键按音频时钟，不受影响）。"],
+        )
+        self.assertEqual(
+            [line for line in logs if "次按键相对计划" in line],
+            [
+                "节奏挑战第 1 轮：2 次按键相对计划平均 +4ms，最晚 +4ms（发键平均 4ms）。",
+                "节奏挑战第 2 轮：2 次按键相对计划平均 +4ms，最晚 +4ms（发键平均 4ms）。",
+            ],
+        )
+
     def test_late_audio_notes_are_appended_while_play_runs(self) -> None:
         clock = [100.0]
 

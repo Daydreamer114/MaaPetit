@@ -32,8 +32,8 @@ GameAudioCapture: process loopback of the game (system loopback of the default p
   -> detector thread: 300-6000 Hz band-pass -> A/W/D and whoosh template NCC -> HPSS review for weak notes
   -> the 3-2-1 count-in beeps give the initial beat_period and beat_zero (beat clock)
   -> the whoosh marks the LISTEN bar start; each new valid whoosh blends into the tempo with a decaying weight (0.3 to 0.01)
-  -> banner_phase() gives LISTEN/PLAY from the beat clock; each valid whoosh re-anchors the phase within 0.3 s
-  -> at each PLAY start, read the LISTEN notes with the whoosh-derived bar and snap them to the beat grid (4 slots per beat)
+  -> banner_phase() gives LISTEN/PLAY from the beat clock, starting at the first valid whoosh; each valid whoosh re-anchors the phase within 0.3 s
+  -> at each PLAY start, read the LISTEN notes from the beat clock's LISTEN start with the whoosh-derived bar and snap them to the beat grid (4 slots per beat)
   -> schedule clicks against the whoosh-fitted canonical bar, correcting the jitter of the synthetic phase interval
   -> reuse the existing t_play + offset + replay_bias scheduling and key presses
 ```
@@ -111,18 +111,20 @@ Each 20 ms block of streaming detection does one band-pass, one correlation agai
   - The observation is blended in with weight `w`: `beat_period += w * (obs - beat_period)`.
   - The weight curve is `w = 0.01 + 0.29 * (1 - s^3)` with `s = min(1, bars / 34)`: 0.3 at the start, about 0.264 at bar 17, about 0.10 at bar 30, and 0.01 from bar 34 (about round 17) on.
   - Each whoosh is used once. The 3-2-1 only provides the beat count and the initial phase.
+- The synthetic phase starts at the first valid whoosh itself. The banner frame at the session entry only enters the challenge: Resident Assist polls every 0.1 s, and with the capture and detection the banner is usually recognized 50–150 ms after the whoosh, differently in every session. Timing the phase from the banner frame would add that delay to every press of the session (about 130 ms in one live session), so it only goes to the log.
 - Each valid whoosh re-anchors the synthetic phase to the LISTEN start it predicts. It is accepted only within `PHASE_ANCHOR_TOL = 0.3 s` of the beat clock's prediction, which rejects whoosh-like false hits. Between anchors, missed whooshes leave the phase running on the refined beat period.
 - The slots per round come from `beats = round(bar / beat_period)`: 4/4 and 4/2 both have 4 beats and 16 slots, 2/4 has 8 slots and 3/4 has 12. The 4/2 song only has shorter bars; its beat structure is the same.
 - The default `bar` is 2.181 s; after two whooshes the detector updates it from the median gap.
-- At each PLAY start, the LISTEN notes are read for the current `t_listen` with the whoosh-derived bar rather than the synthetic phase interval; `_refresh_beat()` anchors `beat_zero` to the valid whoosh nearest the window start (falling back to the previous grid line when the current whoosh is missed) rather than to the newest whoosh.
+- At each PLAY start, the LISTEN notes are read. The window starts at the beat clock's LISTEN start nearest `t_listen`: `t_listen` is when the session noticed the change (the banner frame in round 1, a phase poll later), always a little after the true start, and without the snap a note on the first beat would fall out of the window. The window length is the whoosh-derived bar, since the synthetic phase interval jitters; `_refresh_beat()` anchors `beat_zero` to the valid whoosh nearest the window start, so a missed current whoosh falls back to the previous grid line and a newer whoosh is never used by mistake.
 - Clicks are scheduled against the whoosh-fitted canonical bar. `t_play - t_listen` is the synthetic phase interval, which changes when the phase re-anchors mid-bar or the polling jitters (2.75–2.88 s measured, 2.82 s true). Using it as the PLAY bar length would shift every note of the bar together. The session uses `bar_period` (the bar from the beat clock) instead and adds `bar_period - bar_dur` to each chart offset; late notes during PLAY get the same correction.
 - Filtered notes snap to the beat grid (`beat_zero + k * beat_period / 4`) and clicks use the grid times; only a mid-song entry without a 3-2-1 falls back to the `bar / 4` grid. Snapping removes detection jitter and does not shift timing globally.
 - Only whooshes with LISTEN notes anchor or re-anchor the synthetic phase, so whoosh-like false hits in the music never create rounds. Once anchored, the phase follows the refined beat clock, and consecutive missed whooshes do not end the session.
 - The session ends on audio activity: after 3 bars without any detected note (celebration or the lobby), `banner_phase()` returns `None`, and the session exits after 4.2 s without a phase.
 - A single failed bar interval (2–3 bars after a missed transition) is replaced: by `beat_period × 4` in audio mode, or by the median of recent bars in vision mode. `t_listen` is corrected before the chart is read, and the outlier never enters `bar_durations`.
 - For a round with no notes at PLAY start, `round_notes()` looks for the nearest whoosh; when the whoosh is missed, it extrapolates from the last anchor plus the bar.
-- Note offsets are `note.t - whoosh`, independent of the absolute capture clock: the whoosh and the notes are both derived from the blocks' `t` (the `time.perf_counter()` clock), whose differences within continuous audio are sample-accurate.
-- The session clock (frame times, phases and key scheduling) is `time.perf_counter()`, the same clock as the audio blocks' `t`. On Windows, Python 3.12's `time.monotonic()` only advances every 15.6 ms, which makes key press times jitter by as much.
+- The session clock (frame times, phases and key scheduling) is `time.perf_counter()`, the same clock as the audio blocks' `t`, so `clock_offset` is always 0. On Windows, Python 3.12's `time.monotonic()` only advances every 15.6 ms, which makes key press times jitter by as much.
+- Chart offsets are taken from `t_listen` and scheduled from `t_play` with the `bar_period - bar_dur` correction, so the two polling times cancel out: a key is pressed at `note.t + bar_period + AUDIO_REPLAY_BIAS`, one canonical bar after the demonstration sound plus the bias, whatever the banner delay and the phase polling. Note times come from the audio blocks' `t`, whose differences within continuous audio are sample-accurate.
+- For a session entered on a LISTEN banner, the detail log records how long after the first whoosh the banner was recognized; once per round it records the mean and latest offset of the actual key-downs from their planned times, with the time to deliver the key, to check that keys land as planned.
 - Replay biases align the two paths: `DEFAULT_REPLAY_BIAS = -0.055 s` for vision and `AUDIO_REPLAY_BIAS = -0.0175 s` for audio, which is the vision bias plus the pose classifier's lag of about 37.5 ms.
 - Notes detected during PLAY are inserted by offset into the pending list, never before the cursor of notes already clicked.
 
@@ -202,8 +204,8 @@ uv run --frozen pytest tests/test_rhythm_dsp.py tests/test_rhythm_audio.py tests
 
 - `test_rhythm_dsp.py`: compares `rhythm_dsp.py` with the scipy reference data, including streaming against whole-signal results, the HPSS median network against `np.median`, and several WAV formats.
 - `test_rhythm_audio.py`: templates, HPSS, NCC, determinism and reset of streaming detection, round strings, song segmentation, the 3-2-1 beat clock and dynamic slot counts.
-- `test_rhythm_audio_runtime.py`: on a fake capture, the cursor's pre-roll and live reading, the detector thread ending with the session or a failed capture, silence for lost audio, the 3-2-1 timeline, chart windows and the nearest-whoosh anchor, re-anchoring within 0.3 s, weighted whoosh tempo, and the frame-free phase clock.
-- `test_rhythm_vision.py`: vision parsing and scheduling, the audio chart and late notes, audio-only mode, failed-bar replacement, exit when the phase clock stops, canonical-bar scheduling, and a whole session on vision when audio is unavailable.
+- `test_rhythm_audio_runtime.py`: on a fake capture, the cursor's pre-roll and live reading, the detector thread ending with the session or a failed capture, silence for lost audio, the 3-2-1 timeline, chart windows and the nearest-whoosh anchor, chart windows snapped to the LISTEN start, re-anchoring within 0.3 s, weighted whoosh tempo, and the frame-free phase clock starting at the first valid whoosh.
+- `test_rhythm_vision.py`: vision parsing and scheduling, the audio chart and late notes, audio-only mode, failed-bar replacement, exit when the phase clock stops, canonical-bar scheduling, the banner-delay and per-round press-timing logs, and a whole session on vision when audio is unavailable.
 
 Offline validation on a hard-mode game recording (13 rounds) matched the hand-made chart slot by slot: 13 of 13 rounds and 47 notes.
 
