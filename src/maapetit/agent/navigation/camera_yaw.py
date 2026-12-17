@@ -464,7 +464,8 @@ class CameraYawLearner:
     """This session's turns in place, read against a profile: refines it, or tells that it no longer applies.
 
     Only the patrol's turns made standing still feed it (`_ContinuousLinePatrol._calibrate_camera`); nothing is
-    learned while aiming a cast, and the profile changes only when the session ends (`merged`).
+    learned while aiming a cast, and the profile changes only when the session ends (`merged`). Other readings of the
+    session's turns can find the profile out too (`mark_mismatch`).
     """
 
     def __init__(self, profile: CameraYawProfile) -> None:
@@ -472,7 +473,9 @@ class CameraYawLearner:
         # Counts per degree each turn read, over the profile's, and their median.
         self.ratios: list[float] = []
         self._median: float | None = None
-        self._mismatch: bool = False
+        # The first verdict that the profile does not apply: what read the turns, and the camera's counts per degree
+        # it read (`None`: not read).
+        self._mismatch_by: tuple[str, float | None] | None = None
 
     def add(
         self,
@@ -498,9 +501,29 @@ class CameraYawLearner:
             return False
         self.ratios = (self.ratios + [sample / self.profile.counts_per_deg])[-LEARN_MAX_SAMPLES:]
         self._median = float(statistics.median(self.ratios))
-        if self.count >= MISMATCH_MIN_SAMPLES and abs(self._median - 1.0) > MISMATCH_MAX_REL:
-            self._mismatch = True
+        if (
+            self._mismatch_by is None
+            and self.count >= MISMATCH_MIN_SAMPLES
+            and abs(self._median - 1.0) > MISMATCH_MAX_REL
+        ):
+            self._mismatch_by = ("原地转向", self._median * self.profile.counts_per_deg)
         return True
+
+    def mark_mismatch(self, *, source: str, turn_ratio: float) -> None:
+        """Another reading of this session's turns disagrees with the profile: it is dropped as for turns in place.
+
+        `source` names what read the turns, as a short phrase for the patrol's notice (e.g. "弯道预转向").
+        `turn_ratio` is how far the camera turned over how far the profile said the counts sent would turn it (1.0
+        agrees, 1.13 turned 13% further), so the camera took about `counts_per_deg / turn_ratio` counts a degree.
+        The first verdict of the session stands. From then on the profile is not used for the rest of the session
+        (`_ContinuousLinePatrol.camera_yaw` is `None`), it is not refined when the session ends (`merged`), and the
+        patrol says so once (`_ContinuousLinePatrol.take_camera_yaw_notice`).
+        """
+        if self._mismatch_by is not None:
+            return
+        ratio = float(turn_ratio)
+        seen = self.profile.counts_per_deg / ratio if math.isfinite(ratio) and ratio > 0.0 else None
+        self._mismatch_by = (str(source) or "转向", seen)
 
     @property
     def count(self) -> int:
@@ -517,8 +540,13 @@ class CameraYawLearner:
 
     @property
     def mismatch(self) -> bool:
-        """Enough turns disagreed with the profile that it cannot be the camera this session turns; stays so."""
-        return self._mismatch
+        """This session's turns disagreed with the profile (turns in place, or `mark_mismatch`); stays so."""
+        return self._mismatch_by is not None
+
+    @property
+    def mismatch_by(self) -> tuple[str, float | None] | None:
+        """What first found the profile out, and the counts per degree it read (`None`: not read); `None` if nothing."""
+        return self._mismatch_by
 
     def merged(self) -> CameraYawProfile | None:
         """The profile moved toward this session's turns, or `None` when they are too few or disagree with it."""

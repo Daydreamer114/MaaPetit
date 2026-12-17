@@ -815,13 +815,14 @@ class _ContinuousLinePatrol:
     def take_camera_yaw_notice(self) -> str | None:
         """A message, once, when this session's turns stop agreeing with the camera yaw calibration."""
         learner = self.camera_yaw_learner
-        if learner is None or self._camera_yaw is None or self._camera_yaw_mismatch_noted or not learner.mismatch:
+        by = learner.mismatch_by if learner is not None else None
+        if by is None or self._camera_yaw is None or self._camera_yaw_mismatch_noted:
             return None
         self._camera_yaw_mismatch_noted = True
-        seen = learner.session_counts_per_deg
-        seen_zh = f"，本次原地转向实测约每度 {seen:.1f} 计数" if seen is not None else ""
+        source, seen = by
+        seen_zh = f"，本次{source}实测约每度 {seen:.1f} 计数" if seen is not None else ""
         return (
-            f"鱼塘巡逻的原地转向与镜头旋转标定不符（标定每度 {self._camera_yaw.counts_per_deg:.1f} 计数{seen_zh}），"
+            f"鱼塘巡逻的{source}与镜头旋转标定不符（标定每度 {self._camera_yaw.counts_per_deg:.1f} 计数{seen_zh}），"
             "可能改过游戏内镜头灵敏度；本次改用巡逻中实测的镜头速度，标定不会被更新。"
             "请在「实验性任务」中重新运行「镜头旋转标定」。"
         )

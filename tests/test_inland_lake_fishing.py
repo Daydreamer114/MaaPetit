@@ -2762,6 +2762,32 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
         assert learner is not None
         self.assertIsNone(learner.merged())
 
+    def test_issue_769_another_reading_of_the_turns_drops_the_calibration_for_the_session(self) -> None:
+        step, turn = self._corner_rig()
+        cam: list[int] = []
+        profile = CameraYawProfile(counts_per_deg=19.6, calibrated_counts_per_deg=19.6)
+        patrol = ilf._ContinuousLinePatrol(
+            camera_move_fn=lambda _c, dx, _dy=0: cam.append(int(dx)), camera_yaw=profile
+        )
+        learner = patrol.camera_yaw_learner
+        assert learner is not None
+        # E.g. the corner pre-turn (#770) saw its bends turn 13% further than the calibration says.
+        learner.mark_mismatch(source="弯道预转向", turn_ratio=1.13)
+        self.assertIsNone(patrol.camera_yaw)
+        self.assertIsNone(patrol.cam_px_per_deg)  # back to measuring the camera in this session
+        notice = patrol.take_camera_yaw_notice()
+        assert notice is not None
+        self.assertIn(
+            "鱼塘巡逻的弯道预转向与镜头旋转标定不符（标定每度 19.6 计数，本次弯道预转向实测约每度 17.3 计数）", notice
+        )
+        self.assertIn("重新运行「镜头旋转标定」", notice)
+        self.assertIsNone(patrol.take_camera_yaw_notice())
+        # The next corner is turned as without a calibration, which is not refined at the end.
+        self.assertGreater(len(turn(patrol, cam, -82.0, 19.6)), 3)
+        self.assertEqual(step(patrol, -2.0), "moved")
+        self.assertIsNone(patrol.camera_yaw)
+        self.assertIsNone(learner.merged())
+
     def test_issue_619_walks_on_to_a_sharp_corner_and_turns_there(self) -> None:
         # Walking along at ~80 px a frame; the corner comes into view between two frames.
         walk = _CornerWalk(375.0)

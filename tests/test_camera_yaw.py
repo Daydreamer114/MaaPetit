@@ -213,12 +213,42 @@ class CameraYawLearnerTests(unittest.TestCase):
         self._turn(learner, 22.0)
         self.assertTrue(learner.mismatch)
         self.assertAlmostEqual(learner.session_counts_per_deg or 0.0, 22.0, delta=0.05)
+        by = learner.mismatch_by
+        assert by is not None
+        self.assertEqual(by[0], "原地转向")
+        self.assertAlmostEqual(by[1] or 0.0, 22.0, delta=0.05)
         self.assertIsNone(learner.merged())
         # Once found out, the profile stays out for the session even if later turns happen to agree.
         for _ in range(40):
             self._turn(learner, 18.25)
         self.assertTrue(learner.mismatch)
         self.assertIsNone(learner.merged())
+
+    def test_another_reading_of_the_turns_can_find_the_profile_out(self) -> None:
+        learner = cy.CameraYawLearner(cy.CameraYawProfile(counts_per_deg=19.6))
+        for _ in range(cy.MERGE_MIN_SAMPLES):
+            self._turn(learner, 19.6)
+        self.assertIsNotNone(learner.merged())
+        self.assertIsNone(learner.mismatch_by)
+        # Bends turned while walking went 13% further than the counts sent should have: ~17.3 counts a degree.
+        learner.mark_mismatch(source="弯道预转向", turn_ratio=1.13)
+        self.assertTrue(learner.mismatch)
+        by = learner.mismatch_by
+        assert by is not None
+        self.assertEqual(by[0], "弯道预转向")
+        self.assertAlmostEqual(by[1] or 0.0, 19.6 / 1.13, places=6)
+        self.assertIsNone(learner.merged())
+        # The first verdict stands: neither a later one nor turns in place that disagree replace it.
+        learner.mark_mismatch(source="别的读数", turn_ratio=0.8)
+        for _ in range(2 * cy.MISMATCH_MIN_SAMPLES):
+            self._turn(learner, 25.0)
+        self.assertEqual(learner.mismatch_by, by)
+        # A ratio that is no reading still drops the profile, just without a counts per degree to tell.
+        for bad in (float("nan"), 0.0, -1.0):
+            other = cy.CameraYawLearner(cy.CameraYawProfile(counts_per_deg=19.6))
+            other.mark_mismatch(source="弯道预转向", turn_ratio=bad)
+            self.assertEqual(other.mismatch_by, ("弯道预转向", None))
+            self.assertIsNone(other.merged())
 
     def test_merge_is_robust_capped_and_anchored(self) -> None:
         profile = cy.CameraYawProfile(counts_per_deg=18.25, calibrated_counts_per_deg=18.25)
