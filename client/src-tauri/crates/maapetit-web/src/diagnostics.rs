@@ -60,10 +60,18 @@ pub(super) async fn logs(
     clean(state, request.confirmed, false).await
 }
 
-/// Where calibration lives in the data directory. Scanning and importing stay on the
-/// desktop: they read a folder picked on the host, and no client path is trusted here.
+/// Where calibration lives in the data directory.
 pub(super) async fn calibration_layout() -> impl IntoResponse {
-    maapetit_core::calibration_import::layout()
+    maapetit_core::calibration_check::layout()
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Whether the agent can use the calibration files in the data directory. It reads only
+/// the calibration folders and takes no path from the client.
+pub(super) async fn calibration_check() -> impl IntoResponse {
+    maapetit_core::calibration_check::check()
         .await
         .map(Json)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)

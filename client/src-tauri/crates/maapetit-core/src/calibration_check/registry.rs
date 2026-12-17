@@ -1,9 +1,9 @@
-//! Calibration file kinds the importer knows.
+//! Calibration file kinds the check knows.
 //!
 //! A kind is one [`Rule`]: where its files live under the data directory, how many
-//! trailing path components identify one, how to check its content and how to write
-//! it. A new calibration file only needs a rule in [`RULES`]: the scan, the import and
-//! the settings page take everything else from this table.
+//! trailing path components identify one, and how the agent reads it. A new calibration
+//! file only needs a rule in [`RULES`]: the check and the settings page take everything
+//! else from this table.
 
 use regex::Regex;
 use serde::Serialize;
@@ -23,36 +23,30 @@ const SLOTS: &[(&str, &str)] = &[
     ("island_id", ".+"),
 ];
 
-/// How an accepted file reaches the current data directory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Apply {
-    /// The file replaces the target.
-    Replace,
-    /// These top-level keys are copied into the target, which keeps its other keys.
-    /// A key the file lacks is removed, so no stale timestamp outlives its value.
-    Fields(&'static [&'static str]),
-}
-
-/// Why a file is not offered for import. The page shows a message for each.
+/// Why the agent does not use a file. The page shows a message for each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Reason {
     Unreadable,
     TooLarge,
+    /// The agent reads this kind as plain UTF-8, which fails on a byte order mark.
+    ByteOrderMark,
     InvalidJson,
     InvalidFormat,
     UnsupportedVersion,
     Mismatch,
     OutOfRange,
+    /// Valid, but every value is a default: nothing was measured yet.
     NoCalibration,
+    /// A calibration file in a folder the agent does not read.
+    Misplaced,
     UnknownLocation,
     UnknownName,
     Ambiguous,
-    TargetUnreadable,
     CompanionMissing,
 }
 
-/// A file that cannot be imported, and the value or path that shows why.
+/// A file the agent does not use, and the value or path that shows why.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Reject {
     pub reason: Reason,
@@ -65,12 +59,10 @@ impl Reject {
     }
 }
 
-/// A valid file: what the page shows about it, and how complete it is.
+/// A valid file: the values the page shows.
 #[derive(Debug)]
 pub(crate) struct Accepted {
     pub summary: Value,
-    /// Breaks ties between candidates of the same age: more measured values is better.
-    pub completeness: u32,
 }
 
 /// One kind of calibration file.
@@ -82,9 +74,10 @@ pub(crate) struct Rule {
     /// Trailing components of a found file that must match the end of `target`.
     /// At least the file name and its folder, so a name alone never decides the target.
     pub anchor: usize,
-    pub apply: Apply,
-    /// A file that must already sit next to the target in the data directory, because
-    /// the agent ignores the target without it and later replaces it.
+    /// The agent reads the file as `utf-8-sig`, so a byte order mark does no harm.
+    pub accepts_bom: bool,
+    /// A file that must sit next to the target, because the agent ignores the target
+    /// without it and later replaces it.
     pub requires: Option<&'static str>,
     validate: fn(&Captures, &Map<String, Value>) -> Result<Accepted, Reject>,
 }
@@ -95,7 +88,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: "castAimGlobal",
         target: "config/cast_aim_v2/{mode}-{width}x{height}.json",
         anchor: 2,
-        apply: Apply::Replace,
+        accepts_bom: false,
         requires: None,
         validate: cast_aim_global,
     },
@@ -103,7 +96,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: "castAimLocal",
         target: "config/cast_aim_v2/local-{mode}-{width}x{height}.json",
         anchor: 2,
-        apply: Apply::Replace,
+        accepts_bom: false,
         requires: None,
         validate: cast_aim_local,
     },
@@ -111,7 +104,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: "flickLegacy",
         target: "config/flick_calibration/{mode}-{width}x{height}.json",
         anchor: 2,
-        apply: Apply::Replace,
+        accepts_bom: false,
         requires: None,
         validate: flick_legacy,
     },
@@ -119,7 +112,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: "islandMotion",
         target: "cache/islands/{island_id}/calibration.json",
         anchor: 3,
-        apply: Apply::Replace,
+        accepts_bom: true,
         // Islands are listed by their map, and a new map scan writes default
         // calibration for an island folder it did not find.
         requires: Some("pano_meta.json"),
@@ -129,7 +122,7 @@ pub(crate) const RULES: &[Rule] = &[
         kind: "crossIslandPrior",
         target: "cache/player_profile.json",
         anchor: 2,
-        apply: Apply::Fields(&["deg_per_mouse_px", "deg_per_mouse_px_updated_at"]),
+        accepts_bom: true,
         requires: None,
         validate: cross_island_prior,
     },
@@ -276,6 +269,34 @@ impl Kind {
             })
             .collect::<Vec<_>>()
             .join("/")
+    }
+
+    /// Whether the target is one fixed path rather than a pattern.
+    pub(crate) fn is_fixed(&self) -> bool {
+        self.segments
+            .iter()
+            .all(|segment| matches!(segment, Segment::Literal(_)))
+    }
+
+    /// Path components from [`Kind::dir`] down to a file of this kind.
+    pub(crate) fn depth(&self) -> usize {
+        let dir = self.dir();
+        let dir_len = dir.split('/').filter(|part| !part.is_empty()).count();
+        self.segments.len() - dir_len
+    }
+
+    /// The target of a file named `name`, when the name alone fills every slot.
+    pub(crate) fn target_for_name(&self, name: &str) -> Option<String> {
+        let (last, parents) = self.segments.split_last()?;
+        if parents
+            .iter()
+            .any(|segment| matches!(segment, Segment::Pattern(_)))
+        {
+            return None;
+        }
+        let mut captures = Captures::new();
+        last.matches(name, &mut captures)
+            .then(|| self.render(&captures))
     }
 
     /// Files of this kind under `data_dir`, judged by name only.
@@ -472,7 +493,6 @@ fn axes(x: Option<f64>, y: Option<f64>) -> Accepted {
     }
     Accepted {
         summary: Value::Object(summary),
-        completeness: u32::from(x.is_some()) + u32::from(y.is_some()),
     }
 }
 
@@ -593,7 +613,6 @@ fn cast_aim_local(captures: &Captures, data: &Map<String, Value>) -> Result<Acce
     summary.insert("points".into(), points.len().into());
     Ok(Accepted {
         summary: Value::Object(summary),
-        completeness: u32::try_from(points.len()).unwrap_or(u32::MAX),
     })
 }
 
@@ -641,18 +660,18 @@ fn dpp_measured(dpp: f64, data: &Map<String, Value>) -> bool {
     }
 }
 
-/// Accept an island calibration only if it holds a value the agent did not default:
-/// a file of defaults would replace a measured one with nothing.
+/// An island calibration counts only if it holds a value the agent did not default:
+/// the agent writes a file of defaults for every island it maps.
 fn island_motion(_: &Captures, data: &Map<String, Value>) -> Result<Accepted, Reject> {
     let mut summary = Map::new();
-    let mut completeness = 0;
+    let mut measured_values = 0;
     for &(key, label, min, max, default) in ISLAND_SPEEDS {
         let Some(value) = number(data.get(key)) else {
             continue;
         };
         summary.insert(label.into(), value.into());
         if (min..=max).contains(&value) && (value - default).abs() > 1e-6 {
-            completeness += 1;
+            measured_values += 1;
         }
     }
     if let Some(dpp) = number(data.get("deg_per_mouse_px")) {
@@ -660,14 +679,13 @@ fn island_motion(_: &Captures, data: &Map<String, Value>) -> Result<Accepted, Re
             (DEG_PER_MOUSE_PX.0..=DEG_PER_MOUSE_PX.1).contains(&dpp) && dpp_measured(dpp, data);
         summary.insert("degPerMousePx".into(), dpp.into());
         summary.insert("dppMeasured".into(), measured.into());
-        completeness += u32::from(measured);
+        measured_values += u32::from(measured);
     }
-    if completeness == 0 {
+    if measured_values == 0 {
         return Err(Reject::new(Reason::NoCalibration, "default values only"));
     }
     Ok(Accepted {
         summary: Value::Object(summary),
-        completeness,
     })
 }
 
@@ -696,6 +714,5 @@ fn cross_island_prior(_: &Captures, data: &Map<String, Value>) -> Result<Accepte
     summary.insert("degPerMousePx".into(), dpp.into());
     Ok(Accepted {
         summary: Value::Object(summary),
-        completeness: 1,
     })
 }

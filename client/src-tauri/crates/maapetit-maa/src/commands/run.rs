@@ -27,30 +27,17 @@ fn has_running_tasks(state: &MaaState) -> Result<bool, String> {
     Ok(instances.values().any(InstanceRuntime::busy))
 }
 
-/// Run `work` with task admission closed, including during task preparation.
-///
-/// Holds the installation lock, which [`Reservation::acquire`] takes first, so no run
-/// can start until `work` returns. Returns `Ok(None)` without running `work` while an
-/// update installs or a run owns the runtime.
-pub fn while_idle<T>(state: &MaaState, work: impl FnOnce() -> T) -> Result<Option<T>, String> {
-    let installing = state.installing.lock().map_err(|e| e.to_string())?;
-    if *installing || has_running_tasks(state)? {
-        return Ok(None);
-    }
-    let result = work();
-    drop(installing);
-    Ok(Some(result))
-}
-
 /// Keep admission closed while removing calibration, including during task preparation.
 pub fn reset_flick_calibration(state: &MaaState, mode: &str, confirmed: bool) -> Result<usize, String> {
     if !confirmed || !matches!(mode, "pond" | "coastal") {
         return Err("Invalid calibration reset request".into());
     }
     let root = maapetit_storage::get_app_data_dir()?;
-    while_idle(state, || clear_flick_files(&root, mode))?
-        .ok_or_else(|| "Stop all tasks before resetting calibration".to_string())?
-        .map_err(|e| e.to_string())
+    let installing = state.installing.lock().map_err(|e| e.to_string())?;
+    if *installing || has_running_tasks(state)? {
+        return Err("Stop all tasks before resetting calibration".into());
+    }
+    clear_flick_files(&root, mode).map_err(|e| e.to_string())
 }
 
 fn clear_flick_files(root: &std::path::Path, mode: &str) -> std::io::Result<usize> {

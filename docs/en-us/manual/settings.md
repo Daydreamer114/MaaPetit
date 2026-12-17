@@ -103,16 +103,14 @@ The browser can check official releases. Installation requires a matching Window
 | --- | --- |
 | ![Pair with the host using a one-time code](../../images/web-pairing.png) | ![Choose starter instances on first use](../../images/web-setup.png) |
 
-## Importing Calibration from an Older Version
+## Moving Calibration from an Older Version
 
-If you update by extracting a new release into a new folder, the cast aim, flick and island movement calibration in the old folder stays behind. Use **Settings → General → Calibration import** to bring it into the current version instead of calibrating again. Scanning and importing work in the desktop app only; over the local web server you can only see where calibration is kept.
+If you update by extracting a new release into a new folder, the cast aim, flick and island movement calibration in the old folder stays behind. Copy those files by hand to the same places in the current version and you do not need to calibrate again. The program never scans or copies other folders on your computer: **Settings → General → Calibration check** only lists where each kind of calibration goes and checks the calibration files already in the current data folder.
 
-1. Stop all tasks. Click **Choose folder…**, pick the old install folder, a backup folder, its `config` folder or an extracted archive, then click **Scan**. The scan only reads the chosen folder and changes nothing in it.
-2. Files are recognized by name and folder structure, then checked for format, version and value ranges. They are grouped by where they would go, with source path, type, destination, modification time and a status: **New**, **Replace**, **Merge** or **Same**.
-3. When several files would go to the same place, the newest one is selected; you can pick another in the list. A candidate older than the current file is not selected by default. A file with the same content as the current one is never written again.
-4. Tick the files to import, click **Import selected** and confirm. The calibration applies from the next task start; no restart is needed.
-
-The top of the card lists where this version reads each kind of calibration (relative to the data folder, which is the install folder by default on Windows). **Open the current calibration folder** opens it:
+1. Stop all tasks.
+2. Find the files in the table below in the old install and copy them to the same relative path in the current data folder (the install folder by default on Windows). The top of the card lists the same places; in the desktop app, **Open the current calibration folder** opens each one.
+3. Click **Check**. Each file in these calibration folders is shown as **Valid**, **Defaults only** or **Not usable**, with the reason when it is not usable.
+4. The calibration applies from the next task start; no restart is needed.
 
 | Calibration | Current location |
 | --- | --- |
@@ -124,11 +122,12 @@ The top of the card lists where this version reads each kind of calibration (rel
 
 `<mode>` is `pond` or `coastal`; `<width>x<height>` is the game resolution used for calibration.
 
-- **Backup before replacing**: before a file is replaced or merged, the current one is copied to `config/calibration_backups/<time>/` with the same folder layout. To restore it, choose that backup folder and import again. If any file fails to write or verify, every file written by that import is restored.
-- **Island movement calibration**: imported only for islands whose map exists in this version. Otherwise the file is listed under **Not imported**; run **Island Map Init / Rebuild** for that island, then import again.
-- **Cross-island view prior**: only the view rotation data is merged; everything else in `cache/player_profile.json` is kept.
-- **Files not imported**: files whose destination cannot be determined, or that are damaged, from an incompatible version or out of range, are listed under **Not imported** with the reason.
-- **What is imported**: only the calibration files above. Whole `config` or `cache` folders are never copied, and task settings, logs, map images, game resources and credentials are not imported. Use **Transfer configuration** on the same page for task settings.
+- **What the check reads**: only the calibration folders in the table and one level of subfolders below them, so that a file copied one folder too deep is found. It never changes, moves or deletes a file. The check also works over the local web server, which cannot open folders.
+- **Island movement calibration**: the calibration is kept in the same island folder as that island's map, so copy the whole `cache/islands/<island id>/` folder from the old version. If only `calibration.json` is copied, the check reports that the map is missing and the program does not use the calibration.
+- **In the wrong place**: the file is in the wrong folder, for example one folder too deep. Move it to the path shown after **Belongs at**.
+- **UTF-8 BOM**: some editors add a BOM at the start of the file when saving, and cast aim and flick calibration then cannot be read. Save the file as UTF-8 without BOM, or copy the original from the old version again.
+- **Defaults only**: the file can be read but holds only default values or too few sample points, so the program treats it as not calibrated.
+- **Other reasons for Not usable**: damaged files, an incompatible version or values out of range are not used. Copy the file from the old version again, or delete it and calibrate again.
 
 ## Online Incremental Updates & Proxy
 

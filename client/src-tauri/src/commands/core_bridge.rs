@@ -12,7 +12,7 @@ use maapetit_aggregator::{
 };
 use maapetit_config::{AppConfigState, ConfigRecoveryNotice, CredentialStatus};
 use maapetit_core::{
-    self as runtime, calibration_import, feedback, CacheCleanupResult, CleanupStats,
+    self as runtime, calibration_check, feedback, CacheCleanupResult, CleanupStats,
     ExportClientContext, StorageUsageReport,
 };
 use maapetit_maa::{
@@ -150,24 +150,13 @@ pub fn reset_flick_calibration(
 }
 
 #[tauri::command]
-pub async fn calibration_import_layout() -> Result<calibration_import::CalibrationLayout, String> {
-    calibration_import::layout().await
-}
-
-/// Desktop only: `root` is a folder the user picked on this machine.
-#[tauri::command]
-pub async fn calibration_import_scan(
-    root: String,
-) -> Result<calibration_import::ScanReport, String> {
-    calibration_import::scan(root).await
+pub async fn get_calibration_layout() -> Result<calibration_check::CalibrationLayout, String> {
+    calibration_check::layout().await
 }
 
 #[tauri::command]
-pub async fn calibration_import_apply(
-    state: State<'_, Arc<MaaState>>,
-    request: calibration_import::ImportRequest,
-) -> Result<calibration_import::ImportReport, String> {
-    calibration_import::import(Arc::clone(state.inner()), request).await
+pub async fn check_calibration() -> Result<calibration_check::CheckReport, String> {
+    calibration_check::check().await
 }
 
 #[tauri::command]

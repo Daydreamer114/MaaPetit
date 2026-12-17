@@ -509,6 +509,7 @@ protected_routes! {
     post "/fishing-stats/clear" => account::clear_fishing_stats,
     post "/fishing/flick-calibration/reset" => account::reset_flick_calibration,
     get "/calibration/layout" => diagnostics::calibration_layout,
+    get "/calibration/check" => diagnostics::calibration_check,
     get "/harvest-stats" => account::get_harvest_stats,
     post "/harvest-stats/clear" => account::clear_harvest_stats,
     post "/stats-accounts/delete" => account::delete_stats_account,

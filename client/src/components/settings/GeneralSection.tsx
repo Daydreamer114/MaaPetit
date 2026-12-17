@@ -1,4 +1,4 @@
-import { CalibrationImport } from './CalibrationImport';
+import { CalibrationCheck } from './CalibrationCheck';
 import { ConfigTransfer } from './ConfigTransfer';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -213,7 +213,7 @@ export function GeneralSection() {
       <h2 className="text-base font-bold text-text-primary">{t('settings.general')}</h2>
 
       <ConfigTransfer />
-      <CalibrationImport />
+      <CalibrationCheck />
       {/* 启动、托盘与交互 */}
       <div className="mp-card">
 
