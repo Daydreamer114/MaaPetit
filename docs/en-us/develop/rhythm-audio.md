@@ -125,7 +125,7 @@ Each 20 ms block of streaming detection does one band-pass, one correlation agai
 - The session clock (frame times, phases and key scheduling) is `time.perf_counter()`, the same clock as the audio blocks' `t`, so `clock_offset` is always 0. On Windows, Python 3.12's `time.monotonic()` only advances every 15.6 ms, which makes key press times jitter by as much.
 - Chart offsets are taken from `t_listen` and scheduled from `t_play` with the `bar_period - bar_dur` correction, so the two polling times cancel out: a key is pressed at `note.t + bar_period + AUDIO_REPLAY_BIAS`, one canonical bar after the demonstration sound plus the bias, whatever the banner delay and the phase polling. Note times come from the audio blocks' `t`, whose differences within continuous audio are sample-accurate.
 - For a session entered on a LISTEN banner, the detail log records how long after the first whoosh the banner was recognized; once per round it records the mean and latest offset of the actual key-downs from their planned times, with the time to deliver the key, to check that keys land as planned.
-- Replay biases align the two paths: `DEFAULT_REPLAY_BIAS = -0.055 s` for vision and `AUDIO_REPLAY_BIAS = -0.0175 s` for audio, which is the vision bias plus the pose classifier's lag of about 37.5 ms.
+- Replay biases set where keys land: `DEFAULT_REPLAY_BIAS = -0.055 s` for vision and `AUDIO_REPLAY_BIAS = -0.13 s` for audio. The game's sound reaches the process loopback about 0.1 s after the matching frame: in a live recording the banner leads the whoosh, the host's move leads its sound, and the key icon at the bottom of the screen lights up before the player's PERFECT sound, each by about 0.1 s. The old -0.0175 s (the vision bias plus the pose classifier's lag of about 37.5 ms) assumed the captured sound is on the beat, so keys registered about 113 ms after the host's beat: the PERFECT sound came 103–120 ms after the host's sound, and the key icon lit about 112 ms after the host started moving, two measurements that agree. The new value covers that output latency plus key input.
 - Notes detected during PLAY are inserted by offset into the pending list, never before the cursor of notes already clicked.
 
 ## Switch and Fallbacks
@@ -165,7 +165,7 @@ Fallback order:
 | `TEMPO_WEIGHT_START` / `TEMPO_WEIGHT_MIN` | 0.3 / 0.01 | `rhythm_audio_runtime.py` | Initial and minimum weight of a new whoosh observation |
 | `TEMPO_WEIGHT_DECAY_BARS` | 34.0 | `rhythm_audio_runtime.py` | Bars over which the weight decays from 0.3 to 0.01 (about 17 rounds) |
 | `DEFAULT_REPLAY_BIAS` | -0.055 s | `rhythm_vision.py` | Key lead for the vision path |
-| `AUDIO_REPLAY_BIAS` | -0.0175 s | `rhythm_vision.py` | Key lead for the audio path |
+| `AUDIO_REPLAY_BIAS` | -0.13 s | `rhythm_vision.py` | Key lead for the audio path (game audio output latency plus key input, measured) |
 
 ## Debug UI
 
@@ -212,7 +212,7 @@ Offline validation on a hard-mode game recording (13 rounds) matched the hand-ma
 ## Limitations and Troubleshooting
 
 - Only the game process is recorded where possible. Without process loopback (builds before 20348) or a game process, the whole default playback device is recorded: the game must then play on the default device, and other programs are recorded too. A muted game yields no notes.
-- `AUDIO_REPLAY_BIAS` is a starting value that aligns the two paths; it can be tuned from judgement results after more live runs.
+- `AUDIO_REPLAY_BIAS` was measured on one machine in one easy-song session. Process loopback stamps run 9–19 ms behind system loopback, differently for each stream, and key input latency depends on the frame rate, so another machine may be off by about ±10 ms. Calibrating each session from the round trip of a key press to the player's PERFECT sound would remove that; it is not done yet.
 - The A offset of -136.3 ms was calibrated on the current sound set and one hard song; if the game changes its sounds, regenerate the templates and re-check that offset.
 - The templates come from the current game version. If an update changes the sounds, rebuild them as described in `resource/audio/rhythm/README.md`.
 - The 3-2-1 must fall inside the capture history (6 s); a mid-song entry without it falls back to the `bar / 4` grid with lower precision.

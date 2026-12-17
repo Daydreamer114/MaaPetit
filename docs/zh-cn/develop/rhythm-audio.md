@@ -125,7 +125,7 @@ uv run --no-project --with numpy==1.26.4 --with scipy==1.13.1 python tests/fixtu
 - 会话时钟（帧时间、相位与按键排程）使用 `time.perf_counter()`，与音频块的 `t` 是同一个时钟，`clock_offset` 恒为 0。Windows 上 Python 3.12 的 `time.monotonic()` 每 15.6 ms 才走一格，按键时间会随之抖动。
 - 谱面 offset 相对 `t_listen` 计算，排程时加在 `t_play` 上，再加 `bar_period - bar_dur` 的修正，两次轮询的时机正好抵消：按键时间等于 `note.t + bar_period + AUDIO_REPLAY_BIAS`，即示范音之后一个标准 bar 再加 bias，与 banner 识别延迟和相位轮询都无关。音符时间按音频块的 `t` 换算，同一段连续音频内的时间差精确到采样。
 - 从 LISTEN banner 进场时，详细日志记一次 banner 比首个 whoosh 晚多少；每轮记一次按键实际按下时间相对计划时间的平均与最晚偏差，以及发键耗时，用来核对按键是否按计划落下。
-- 两条链路的按键落点由 replay bias 对齐：视觉为 `DEFAULT_REPLAY_BIAS = -0.055 s`，音频为 `AUDIO_REPLAY_BIAS = -0.0175 s`，后者等于视觉 bias 加上姿态分类器约 37.5 ms 的滞后。
+- 按键落点由 replay bias 决定：视觉为 `DEFAULT_REPLAY_BIAS = -0.055 s`，音频为 `AUDIO_REPLAY_BIAS = -0.13 s`。游戏的声音到达进程回环比对应的画面晚约 0.1 s：实机录制里，横幅比 whoosh、主持人的动作比它的音、屏幕下方的按键图标亮起比玩家的 PERFECT 音，都早约 0.1 s。旧值 -0.0175 s（视觉 bias 加姿态分类器约 37.5 ms 的滞后）假设采到的声音就在拍上，结果按键比主持人的拍晚约 113 ms：PERFECT 音比主持人的音晚 103–120 ms，按键图标亮起比主持人起手晚约 112 ms，两种测法一致。新值补上这段输出延迟和按键输入延迟。
 - PLAY 期间新检出的音符按 offset 插入待点击列表，插入位置不会早于已经点击的游标。
 
 ## 开关与降级
@@ -165,7 +165,7 @@ uv run --no-project --with numpy==1.26.4 --with scipy==1.13.1 python tests/fixtu
 | `TEMPO_WEIGHT_START` / `TEMPO_WEIGHT_MIN` | 0.3 / 0.01 | `rhythm_audio_runtime.py` | 新 whoosh 观测影响拍长的起始与最小权重 |
 | `TEMPO_WEIGHT_DECAY_BARS` | 34.0 | `rhythm_audio_runtime.py` | 权重从 0.3 衰减到 0.01 所跨的小节数（约 17 轮） |
 | `DEFAULT_REPLAY_BIAS` | -0.055 s | `rhythm_vision.py` | 视觉链路按键提前量 |
-| `AUDIO_REPLAY_BIAS` | -0.0175 s | `rhythm_vision.py` | 音频链路按键提前量 |
+| `AUDIO_REPLAY_BIAS` | -0.13 s | `rhythm_vision.py` | 音频链路按键提前量（游戏音频输出延迟加按键输入，实测） |
 
 ## 调试 UI
 
@@ -212,7 +212,7 @@ uv run --frozen pytest tests/test_rhythm_dsp.py tests/test_rhythm_audio.py tests
 ## 限制与排障
 
 - 优先只录游戏进程的声音。系统不支持进程回环（早于 build 20348）或拿不到游戏进程时，改录默认播放设备的全部声音：这时游戏要从默认播放设备输出，其他程序的声音也会录进来。游戏被静音时检不出音符。
-- `AUDIO_REPLAY_BIAS` 是让两条链路落点一致的初始值，实机多局后可以按判定结果微调。
+- `AUDIO_REPLAY_BIAS` 是在一台机器上、一局简单歌里实测的。进程回环的时间戳比整机回环晚 9–19 ms，每条流不同，按键输入延迟也随帧率变化，换一台机器可能偏约 ±10 ms。每局用「按键到玩家 PERFECT 音」的往返时间自校准可以消除这部分，目前还没做。
 - A 的 -136.3 ms 是在当前音效和一首困难曲上校准的；游戏更换音效后需要重新生成模板并复核该偏移。
 - 模板来自当前游戏版本。版本更新更换音效后，按 `resource/audio/rhythm/README.md` 的说明重建。
 - 3-2-1 必须落在采集历史（6 s）内；中途进场没有倒数时退回 `bar / 4` 网格，精度会下降。

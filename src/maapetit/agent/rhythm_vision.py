@@ -28,7 +28,8 @@ Design overview (vision by default, optional audio chart, BPM-adaptive):
 Tunables (module constants)
 ---------------------------
 - `DEFAULT_REPLAY_BIAS = -0.055 s` (visual pose onsets) and
-  `AUDIO_REPLAY_BIAS = -0.0175 s` (audio onsets; visual bias + ~37.5 ms pose lag).
+  `AUDIO_REPLAY_BIAS = -0.13 s` (audio onsets; the game's audio output latency to the
+  loopback plus key input, measured live).
 - `RHYTHM_KEY_HOLD_SEC = 0.022 s`, `PLAY_CAPTURE_LOCKOUT_SEC = 0.095 s`.
 - `BANNER_MATCH_THRESHOLD = 0.72`, `HOST_MIN_CONFIDENCE = 0.45`.
 - `POSE_RUN_MIN_PEAK_SCORE = 0.68`, `POSE_RUN_MIN_PEAK_MARGIN = 0.08`.
@@ -149,10 +150,14 @@ POSE_RUN_MIN_PEAK_MARGIN = 0.08
 # the PERFECT window across both 30 FPS and 60 FPS captures.
 DEFAULT_REPLAY_BIAS = -0.055
 
-# Audio onsets land on the musical beat; visual pose onsets cross the classifier
-# threshold ~30-45ms later. Shift the proven visual bias by that lag (37.5ms mid) so
-# both paths keep the same effective key-down timing.
-AUDIO_REPLAY_BIAS = DEFAULT_REPLAY_BIAS + 0.0375
+# Audio onsets are the host's sounds as captured, and the game's audio reaches the
+# process loopback ~0.1s after the frame that goes with it (banner vs whoosh, host move
+# vs its sound, lit key vs the player's PERFECT sound in a live recording). A key-down
+# one bar after the sound with the old -0.0175s (the visual bias plus the pose lag)
+# registered ~113ms after the host's beat, measured both from the PERFECT sound against
+# the host's sound and from the lit key against the host's move start. So lead by that
+# output latency plus the key input.
+AUDIO_REPLAY_BIAS = -0.13
 
 # Fast key hold duration for rhythm taps (~1.3 frames at 60 FPS, 3x faster than 65ms click_key).
 RHYTHM_KEY_HOLD_SEC = 0.022
