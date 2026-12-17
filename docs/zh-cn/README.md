@@ -41,6 +41,7 @@
 
 - [开发者导览](develop/README.md)：仓库目录职责、锁定工具链版本与阅读路线。
 - [系统架构](develop/architecture.md)：Tauri/React/Rust 客户端、HDR CustomController、Python Agent、Web 服务与遥测隐私边界。
+- [节奏挑战音频识别](develop/rhythm-audio.md)：接入游戏音频采集、A/W/D 音效流式检测、谱面与拍子时钟、NumPy 信号处理与录屏调试 UI。
 - [本地构建与打包](develop/build.md)：Windows x64 开发环境搭建、`scripts/build.ps1` 各动作与本地热同步。
 - [Agent 扩展开发](develop/custom-agent.md)：新增自定义 Action / Recognition、协同任务控制、寻路伺服与 `ort_ctypes` 推理。
 - [游戏音频采集](develop/game-audio.md)：共享的 `GameAudioCapture`，进程与系统回环、20 ms 音频块与时间戳语义。

@@ -24,7 +24,7 @@ resource/
 │       └── keys.txt             # Character dictionary
 └── pipeline/
     ├── common.json              # 24 nodes: task entries, main-screen OCR, message sink
-    ├── exploration.json         # 14 nodes: Resident Assist entry + 13 carrier nodes
+    ├── exploration.json         # 18 nodes: Resident Assist entry + 17 carrier nodes
     ├── game_keys.json           # 7 nodes: configurable keybind dispatchers
     ├── runtime_options.json     # 3 nodes: FocusLost, DisplayProfile & MouseMotion carriers
     └── start_game.json          # 14 nodes: launcher & login OCR state machine
@@ -71,7 +71,7 @@ When a user changes an option in the UI, the option's `pipeline_override` overwr
 Global options that affect every task (such as `FocusLostBehavior`, `GameDisplayProfile`, `MouseMotionSpeed`, and the 11 Resident Assist toggles) target carrier nodes bound to `"custom_action": "maapetit.feature_settings"`:
 
 - `runtime_options.json`: `MaaPetit_FocusLost` (`mode: "pause"`), `MaaPetit_DisplayProfile` (`profile: "Windowed16x9"`), `MaaPetit_MouseMotion` (`speed: "instant"`).
-- `exploration.json`: `MaaPetit_Assist_Dialogue`, `MaaPetit_Assist_DialogueChoice`, `MaaPetit_Assist_Pickup`, `MaaPetit_Assist_PickupFilter`, `MaaPetit_Assist_Fishing`, `MaaPetit_Assist_AutoEat`, `MaaPetit_Assist_AutoJump`, `MaaPetit_Assist_AutoSprint`, `MaaPetit_Assist_AutoCatch`, `MaaPetit_Assist_AutoBug`, `MaaPetit_Assist_Rhythm`, `MaaPetit_Assist_Cooking`, `MaaPetit_Assist_Crafting`, `MaaPetit_Assist_Footprints`, `MaaPetit_Assist_Encyclopedia`.
+- `exploration.json`: `MaaPetit_Assist_Dialogue`, `MaaPetit_Assist_DialogueChoice`, `MaaPetit_Assist_Pickup`, `MaaPetit_Assist_PickupFilter`, `MaaPetit_Assist_Fishing`, `MaaPetit_Assist_AutoEat`, `MaaPetit_Assist_AutoJump`, `MaaPetit_Assist_AutoSprint`, `MaaPetit_Assist_AutoCatch`, `MaaPetit_Assist_AutoBug`, `MaaPetit_Assist_Rhythm`, `MaaPetit_Assist_Rhythm_Audio`, `MaaPetit_Assist_Cooking`, `MaaPetit_Assist_Crafting`, `MaaPetit_Assist_Footprints`, `MaaPetit_Assist_Encyclopedia`.
 
 These carrier nodes return `RunResult(success=True)` if executed directly; their primary role is holding overridden `custom_action_param` JSON so any active Python session can query `client_config.node_action_params(context, "MaaPetit_FocusLost")` via `context.get_node_data()`.
 

@@ -41,6 +41,7 @@ Architecture, build scripts, custom agent APIs, and pull request rules for contr
 
 - [Developer Overview](develop/README.md): Repository directory layout, pinned toolchain versions, and contributor reading order.
 - [Architecture](develop/architecture.md): Tauri/React/Rust desktop client, HDR CustomController, Python Agent, local web server, and telemetry privacy boundaries.
+- [Rhythm Challenge Audio Recognition](develop/rhythm-audio.md): reading the game audio capture, streaming A/W/D sound detection, chart and beat clock, NumPy signal processing, and the recording debug UI.
 - [Build & Packaging](develop/build.md): Windows x64 toolchain setup, `scripts/build.ps1` actions, locked runtimes, and local client sync.
 - [Custom Agent Guide](develop/custom-agent.md): Writing custom Actions and Recognitions, cooperative pause/timeout control, 3D navigation, and `ort_ctypes` inference.
 - [Game Audio Capture](develop/game-audio.md): The shared `GameAudioCapture`, process and system loopback, 20 ms audio blocks, and timestamp semantics.

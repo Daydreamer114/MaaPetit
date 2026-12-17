@@ -22,7 +22,7 @@ When you are playing *Petit Planet* manually instead of running a task queue, sw
 | **Auto-Reel Fishing** | Gathering & Activities | Disabled | Watches for the bite icon after you cast manually, holds Left Mouse Button to reel with high-duty red-line anti-snap control, logs catches (including Radiant fish) to the Fishing Report, and releases once landed |
 | **Auto-Clamming** | Gathering & Activities | Disabled | Left-clicks automatically when holding Clamming Tongs and the yellow capture icon pops up |
 | **Auto-Bug Catching** | Gathering & Activities | Disabled | Left-clicks automatically when holding a Bug Net and the yellow butterfly capture icon pops up |
-| **Auto-Rhythm Challenge** | Gathering & Activities | Disabled | Visually reads host poses during the Galactic Bazaar *Alai Stage Rhythm Challenge* and replays `A` / `W` / `D` on beat (including rapid bursts and same-key repeats) with zero audio dependency |
+| **Auto-Rhythm Challenge** | Gathering & Activities | Disabled | Recognizes host moves during the Galactic Bazaar *Alai Stage Rhythm Challenge* and replays `A` / `W` / `D` on beat (including rapid bursts and same-key repeats). **Audio recognition** is on by default and listens to the game sound, so keep the game unmuted; you can switch to visual recognition (see below) |
 | **Cooking Assist** | Gathering & Activities | Disabled | Activates only after starting cooking at a stove: presses `Esc` in stage 1 to skip the cutscene, rapidly clears stage 2 dish/mastery screens (including Great Success and Failed), and clicks a safe bottom blank area with cursor restoration on stage 3 *Item Obtained* so `Esc` never exits the stove menu |
 | **Footprints Auto-Claim** | UI Auto-Claim | Disabled | Runs zero OCR during normal gameplay; when you open Loomi Footprints manually, flips through and claims completed *Permanent* milestones and *Daily* lap rewards, then leaves the page open |
 | **Encyclopedia Auto-Claim** | UI Auto-Claim | Disabled | Runs zero OCR during normal gameplay; when you open Encyclopedia manually, switches tabs marked with orange gift badges and claims completed rewards and milestones, then leaves the page open |
@@ -55,3 +55,11 @@ Open **Settings → Runtime & Hotkeys -> Auto-Pickup Filter** to control exactly
 ## Safe Auto-Eat Pre-Check
 
 When **Auto-Eat Food** triggers at `0` stamina, MaaPetit first checks that no map, dialogue bubble, or modal popup is covering the HUD and never interrupts an active fishing bite or reeling cycle. If an overlay is open, it skips pressing `Z` without entering a long cooldown and retries cleanly once you return to the main screen.
+
+## Rhythm Challenge Audio Recognition
+
+**Auto-Rhythm Challenge** uses **Audio recognition** by default: it records only the game's own sound (on Windows 10 it records everything on the default playback device instead), recognizes `A` / `W` / `D` from the sound effect of each host move, and locks onto the beat from the countdown and bar sounds.
+
+- **Keep the game audible**: Audio recognition needs the game's sound effects. Do not mute the game. When the default playback device is recorded, also do not mute that device or route the game to another output device.
+- **Switch to visual recognition**: Turn off **Audio recognition** on the **Auto-Rhythm Challenge** card in **Resident Assist Manager**, or under **Settings -> Task Settings -> Auto-Rhythm Challenge**. Visual recognition compares host poses frame by frame, suppresses idle-sway false positives and works while muted, but it may be less accurate.
+- **Automatic fallback**: If audio capture cannot start (for example, no playback device is available), that Rhythm Challenge runs on visual recognition and the log explains why.

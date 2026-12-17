@@ -37,6 +37,7 @@ uv run --frozen pytest tests/test_docs_and_mcp.py -v
 `uv sync --frozen` 会一次性安装全部锁定的运行时与测试依赖（包含 `numpy`、`opencv-python` 与发版卡片单测所需的 `pillow`）。`tests/` 目录覆盖以下核心领域：
 
 - **视觉、钓鱼与寻路**：`test_coastal_ai.py`（`ort_ctypes` 探测与空指针防护）、`test_fishing_and_gold.py`、`test_fishing_hardening.py`、`test_fishing_pr_nav_enhancements.py`（`M` 图定位返海与平滑掉头）、`test_fishing_stats.py`、`test_cooking_vision.py`、`test_rhythm_vision.py`、`test_eat_and_popups.py`、`test_safe_eat_precheck.py`。
+- **节奏挑战音频识别**：`test_rhythm_dsp.py`（NumPy 信号处理对照 SciPy 生成的参考数据）、`test_rhythm_audio.py`（模板、流式检测与回合切分）、`test_rhythm_audio_runtime.py`（在假采集上验证音频会话：预卷、丢失音频补静音、检测线程退出，不访问真实设备）。
 - **前后台控制、画面与 HDR 兼容**：`test_config_and_window.py`、`test_display_profiles.py`（16:9 与 16:10 视口）、`test_hdr_controller_compat.py`、`test_resident_assist.py`、`test_pickup_filter.py`、`test_daily_clock.py`。
 - **游戏音频采集**：`test_game_audio.py`（不打开音频设备；覆盖重采样、时间轴与读游标，并用假 COM 对象检查 WASAPI 调用顺序与引用计数，COM 部分仅在 Windows 上运行）。
 - **多语言、文档导航与发布链路**：`test_i18n_integrity.py`（社区维护的 `vi_vn.json` 与客户端 `vi-VN.ts` 不做严格键集校验，仅检查孤立键、占位符与残留中文）、`test_docs_and_mcp.py`、`test_release_cache.py`、`test_telemetry.py`。

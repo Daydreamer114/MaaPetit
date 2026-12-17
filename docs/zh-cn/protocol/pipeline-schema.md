@@ -9,7 +9,7 @@ MaaPetit 的流水线文件与推理模型存放在 `resource/` 目录下。与�
 | 文件路径 | 节点数 | 关键节点示例 | 职责说明 |
 | --- | --- | --- | --- |
 | `resource/pipeline/common.json` | 24 | `MaaPetit_ClaimMail`, `MaaPetit_CoastalFishing`, `MaaPetit_CoastalPatrolTest`, `MaaPetit_AutoCook`, `MaaPetit_Daily_Message`, `MaaPetit_UITemplate` | 全部日常、钓鱼、做菜、关闭游戏与开发调试任务的 `entry` 入口节点，外加通用消息回传、全屏 OCR 与主界面/奖励层检测节点 |
-| `resource/pipeline/exploration.json` | 14 | `MaaPetit_Exploration`, `MaaPetit_Assist_Dialogue`, `MaaPetit_Assist_DialogueChoice`, `MaaPetit_Assist_Pickup`, `MaaPetit_Assist_PickupFilter` | 常驻辅助主循环入口节点，以及 11 项辅助开关和过滤参数的载体节点 |
+| `resource/pipeline/exploration.json` | 18 | `MaaPetit_Exploration`, `MaaPetit_Assist_Dialogue`, `MaaPetit_Assist_DialogueChoice`, `MaaPetit_Assist_Pickup`, `MaaPetit_Assist_PickupFilter` | 常驻辅助主循环入口节点，以及辅助开关、过滤参数与节奏挑战识别方式的载体节点 |
 | `resource/pipeline/start_game.json` | 14 | `MaaPetit_StartGame`, `MaaPetit_StartGame_Enter`, `MaaPetit_StartGame_UpdateConfirm`, `MaaPetit_StartGame_Login` | 预任务启动器拉起、热更新弹窗确认（`And` / `Or` 组合识别）、登录点击与主界面就绪检测 |
 | `resource/pipeline/game_keys.json` | 7 | `MaaPetit_Key_Phone`, `MaaPetit_Key_Map`, `MaaPetit_Key_Backpack`, `MaaPetit_Key_Menu`, `MaaPetit_Key_Interact`, `MaaPetit_Key_Jump`, `MaaPetit_Key_Skip` | 逻辑按键动作节点，默认绑定 `PressConfiguredKeyAction`，接收全局键位选项的覆盖参数 |
 | `resource/pipeline/runtime_options.json` | 3 | `MaaPetit_FocusLost`, `MaaPetit_DisplayProfile`, `MaaPetit_MouseMotion` | 窗口失焦行为、画面比例配置与鼠标/镜头移动风格载体节点，由 `agent/task_control.py`、`agent/game_view.py` 和 `agent/navigation/controller.py` 在运行期读取 |

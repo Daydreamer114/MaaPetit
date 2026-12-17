@@ -52,6 +52,7 @@ MaaPetit/
 - **让任务听游戏声音（录制、识别或对齐音频）**：阅读 [游戏音频采集](game-audio.md)。
 - **增加提醒或接入渠道**时，先读[通知系统架构](notification-architecture.md)。核对命令、分段回执和投递历史时，参阅[外部通知投递 IPC v2](notification-delivery-ipc.md)。
 - **改动料理相关代码（自动做菜、菜谱探索、料理食谱工作台）**：先读 [料理功能统一框架](cooking-framework.md)，了解共用的结构、实现情况和后续计划。
+- **了解节奏挑战的音频识别、谱面检测、拍子时钟与调试 UI**：阅读 [节奏挑战音频识别](rhythm-audio.md)。
 - **运行本地单元测试、排查 CI 失败、了解发版与增量补丁机制**：阅读 [测试、CI 与发布](testing-and-ci.md)。
 - **准备提交 Pull Request、核对三端版本号与更新日志格式**：阅读 [参与贡献与 PR 指南](contributing.md)，并在构思新功能前先确认未触及 [功能永久不予实现声明](non-goals.md)。
 - **修改使用手册、开发文档或 `docs/nav.json` 导航树**：阅读 [文档编写规范](documentation-guidelines.md)。
