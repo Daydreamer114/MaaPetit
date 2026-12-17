@@ -1,6 +1,7 @@
 """Pond patrol look-ahead experiments (issue #770): early braking, corner pre-turns and sprint hold."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import math
 import os
@@ -33,8 +34,11 @@ from maapetit.agent.pond_anticipation import (
     RETRACE_MARGIN,
     RETRACE_MAX_S,
     RETRACE_PULSE_S,
+    MIN_SAMPLES,
     SPRINT_CORNER_LEAD_DOWN_S,
     SPRINT_CORNER_LEAD_UP_S,
+    SPRINT_DEFER_FALLBACK_PX,
+    SPRINT_DEFER_MARGIN_PX,
     SPRINT_MARGIN_DOWN_PX,
     SPRINT_MARGIN_PRIOR_PX,
     SPRINT_MARGIN_UP_PX,
@@ -125,6 +129,8 @@ class _FakeWalk:
         self.sprint_ready = sprint_ready
         self.captured_at: float | None = 9.85
         self.reason: str | None = None
+        self.profile_loaded = True
+        self.profile_note = ""
         self.releases: list[tuple[str, float, float | None]] = []
         self.outcomes: dict[str, tuple[float, float]] = {}
 
@@ -588,7 +594,9 @@ class PondAnticipationLearningTests(unittest.TestCase):
         assert out is not None
         self.assertFalse(out.slow_down)
         self.assertIsNotNone(out.target_px)
-        self.assertIsNone(_look(walk=None)[0].fish_outlook([near], separated=separated, sprinting=True))
+        # Without a walk model to rely on: no outlook without sprint hold (fish in view slow the patrol as usual).
+        no_hold, _ = _look(AnticipationOptions(early_brake=True), walk=None)
+        self.assertIsNone(no_hold.fish_outlook([near], separated=separated, sprinting=True))
 
     def test_sprint_hold_learns_its_margin_from_early_and_late_exits(self) -> None:
         walk = _FakeWalk(speed=150.0, stop=10.0)
@@ -665,15 +673,10 @@ class PondAnticipationLearningTests(unittest.TestCase):
                 look, _ = _look(AnticipationOptions(sprint_hold=True), walk=walk)
                 look.begin_tick(fresh=True)
                 self.assertIs(look.defer_sprint_stop(kind, hazard), deferred)
-        for options, model, fresh in (
-            (AnticipationOptions(early_brake=True, corner_preturn=True), walk, True),
-            (AnticipationOptions(sprint_hold=True), None, True),
-            (AnticipationOptions(sprint_hold=True), walk, False),
-        ):
-            with self.subTest(options=options, walk_model=model is not None, fresh=fresh):
-                look, _ = _look(options, walk=model)
-                look.begin_tick(fresh=fresh)
-                self.assertFalse(look.defer_sprint_stop("line", 1000.0))
+        # Not without sprint hold.
+        look, _ = _look(AnticipationOptions(early_brake=True, corner_preturn=True), walk=walk)
+        look.begin_tick(fresh=True)
+        self.assertFalse(look.defer_sprint_stop("line", 1000.0))
         look, _ = _look(AnticipationOptions(sprint_hold=True), walk=walk)
         # Two reasons on one frame: leave sprint, and the one let pass tells nothing.
         look.begin_tick(fresh=True)
@@ -704,6 +707,47 @@ class PondAnticipationLearningTests(unittest.TestCase):
         self.assertFalse(look.defer_sprint_stop("line", 1000.0))
         self.assertIn("已改回立即退出", look.summary())
 
+    def test_sprint_hold_without_a_sure_walk_model_keeps_what_needs_none(self) -> None:
+        options = AnticipationOptions(sprint_hold=True)
+        near, far = _fish(640.0, 200.0), _fish(640.0, 115.0)
+        aside, behind_land = _fish(640.0 + 530.0, 300.0), _fish(700.0, 150.0)
+        separated = lambda fish: fish is behind_land  # noqa: E731
+        for model, fresh in ((None, True), (_FakeWalk(ready=False), True), (_FakeWalk(sprint_ready=False), True), (_FakeWalk(), False)):
+            with self.subTest(walk_model=model is not None, fresh=fresh):
+                look, _ = _look(options, walk=model)
+                look.begin_tick(fresh=fresh)
+                # Fish that never come into cast range are no reason to leave sprint; any other is, as usual.
+                out = look.fish_outlook([aside, behind_land], separated=separated, sprinting=True)
+                assert out is not None
+                self.assertEqual((out.target_px, out.band, out.slow_down, out.timed), (None, None, False, False))
+                out = look.fish_outlook([far, aside], separated=separated, sprinting=True)
+                assert out is not None
+                self.assertEqual((out.target_px, out.slow_down, out.timed), (None, True, False))
+                # Nothing is learned from it: the margin is the walk model's.
+                self.assertEqual(
+                    ilf._anticipate_fish(look, [near, far], water_mask=None, sprinting=True), (True, None)
+                )
+                for _ in range(SPRINT_SLOWDOWN_TICKS + 1):
+                    look.begin_tick(fresh=fresh)
+                self.assertEqual((look.stats["sprint_slowdowns"], look.stats["sprint_early_exits"]), (0, 0))
+                self.assertEqual(ilf._anticipate_fish(look, [aside], water_mask=None, sprinting=True), (False, None))
+                # The line's angle only, with the line running on past a frame of sprinting and the slide at the
+                # usual frame period; a misread fish or a dropout needs the walk model's timing.
+                look.begin_tick(fresh=fresh)
+                room = SPRINT_DEFER_FALLBACK_PX + SPRINT_DEFER_MARGIN_PX
+                self.assertFalse(look.defer_sprint_stop("line", room - 1.0))
+                self.assertFalse(look.defer_sprint_stop("fish", 1000.0))
+                self.assertFalse(look.defer_sprint_stop("lost", 1000.0))
+                self.assertTrue(look.defer_sprint_stop("line", room + 1.0))
+        # On a slower PC, in proportion.
+        slow, _ = _look(options, walk=None)
+        for at in range(MIN_SAMPLES + 1):
+            slow.note_step(10.0 + 0.6 * at, held=True)
+        slow.begin_tick(fresh=True)
+        self.assertAlmostEqual(slow.tick_period_s, 0.6)
+        self.assertFalse(slow.defer_sprint_stop("line", 2.0 * SPRINT_DEFER_FALLBACK_PX + SPRINT_DEFER_MARGIN_PX - 1.0))
+        self.assertTrue(slow.defer_sprint_stop("line", 2.0 * SPRINT_DEFER_FALLBACK_PX + SPRINT_DEFER_MARGIN_PX + 1.0))
+
     def test_pre_turn_reads_square_corners_at_once_and_other_bends_twice(self) -> None:
         look, _ = _look(walk=_FakeWalk(), yaw=_FakeYaw())
         self.assertTrue(look.preturn_ready())
@@ -728,7 +772,7 @@ class PondAnticipationLearningTests(unittest.TestCase):
         self.assertFalse(_look(walk=_FakeWalk(), yaw=None)[0].preturn_ready())
         self.assertFalse(_look(AnticipationOptions(early_brake=True), walk=_FakeWalk(), yaw=_FakeYaw())[0].preturn_ready())
 
-    def test_pre_turn_learns_its_timing_and_second_turn_and_gives_up_on_failing_bends(self) -> None:
+    def test_pre_turn_learns_its_second_turn_and_gives_up_on_failing_bends(self) -> None:
         walk = _FakeWalk(speed=300.0, stop=12.0)
         look, _ = _look(walk=walk, yaw=_FakeYaw())
         look.begin_tick(fresh=True)
@@ -738,7 +782,7 @@ class PondAnticipationLearningTests(unittest.TestCase):
         planned = look.plan_preturn(bend, prediction)
         assert planned is not None
         base, lead, fix = planned
-        self.assertEqual((lead, fix), (0.0, 0.0))
+        self.assertEqual((lead, fix, base.second_lead_s), (0.0, 0.0, 0.0))
         # Ending up turned 5 deg too far left and 10 px inside the next leg, three times over.
         for _ in range(3):
             look.start_preturn(bend, base, prediction, lead, fix)
@@ -750,9 +794,12 @@ class PondAnticipationLearningTests(unittest.TestCase):
         learned, lead, fix = planned
         self.assertAlmostEqual(fix, -5.0, places=6)
         self.assertAlmostEqual(learned.second_deg, base.second_deg - 5.0, places=6)
-        # Turned too early: wait longer before the first turn.
-        self.assertAlmostEqual(lead, -10.0 / (300.0 / GROUND_FORESHORTENING), places=6)
-        self.assertGreater(learned.wait_s, base.wait_s)
+        # The second turn came early: it comes that much later on the cut (10 px across the next leg, crossed at the
+        # second turn's angle). The first turn stays where the geometry puts it.
+        early = 10.0 / (300.0 / GROUND_FORESHORTENING * math.sin(math.radians(base.second_deg)))
+        self.assertAlmostEqual(learned.second_lead_s, -early, places=6)
+        self.assertAlmostEqual(learned.cut_s, base.cut_s + early, places=6)
+        self.assertEqual((lead, learned.wait_s, learned.first_deg), (0.0, base.wait_s, base.first_deg))
         # Failures: off the line, still needing a turn in place.
         look.start_preturn(bend, base, prediction, lead, fix)
         look.observe_after_preturn(_leg_plan((OX, OY - 209.0), (OX, OY - 309.0), found=False))
@@ -766,6 +813,40 @@ class PondAnticipationLearningTests(unittest.TestCase):
         look.start_preturn(bend, base, prediction, lead, fix)
         look.abandon_preturn()
         self.assertFalse(look.preturn_pending)
+
+    def test_pre_turn_coming_out_past_the_next_leg_turns_the_second_time_sooner(self) -> None:
+        # A square corner taken 45 + 45 deg overshoots when the second 45 deg comes late at the corner: that turn
+        # comes sooner, not the whole pre-turn (only running off the line moves the first turn, sprint cornering).
+        walk = _FakeWalk(speed=300.0, stop=12.0)
+        bend = BendAhead(ahead_px=150.0, turn_deg=90.0, side=1, kind="90")
+
+        def _learned(outside_px: float) -> tuple[PreturnPlan, PreturnPlan, float]:
+            look, _ = _look(walk=walk, yaw=_FakeYaw())
+            look.begin_tick(fresh=True)
+            prediction = look.predict_stop("walk")
+            assert prediction is not None
+            planned = look.plan_preturn(bend, prediction)
+            assert planned is not None
+            base = planned[0]
+            for _ in range(3):
+                look.start_preturn(bend, base, prediction, 0.0, 0.0)
+                look.observe_after_preturn(_straight_leg(outside_px, 0.0))
+            self.assertEqual(look.stats["preturn_failures"], 0)
+            planned = look.plan_preturn(bend, prediction)
+            assert planned is not None
+            return base, planned[0], planned[1]
+
+        base, sooner, lead = _learned(20.0)
+        late = 20.0 / (300.0 / GROUND_FORESHORTENING * math.sin(math.radians(base.second_deg)))
+        self.assertAlmostEqual(sooner.second_lead_s, late, places=6)
+        self.assertAlmostEqual(sooner.cut_s, base.cut_s - late, places=6)
+        self.assertEqual((lead, sooner.wait_s, sooner.first_deg), (0.0, base.wait_s, base.first_deg))
+        self.assertEqual(sooner.second_deg, base.second_deg)
+        # Far past it: at the soonest right after the first turn, never before it.
+        base, both, lead = _learned(100.0)
+        self.assertEqual(both.cut_s, 0.0)
+        self.assertAlmostEqual(both.second_lead_s, base.cut_s, places=6)
+        self.assertEqual((lead, both.wait_s, both.first_deg), (0.0, base.wait_s, base.first_deg))
 
     def test_pace_before_a_bend_keeps_sprinting_only_with_room_for_a_pre_turn(self) -> None:
         straight_with_bend_far_ahead = _corner_plan(213.0)
@@ -894,6 +975,70 @@ class PondAnticipationLearningTests(unittest.TestCase):
         note = _look(AnticipationOptions(sprint_hold=True), walk=_FakeWalk(), yaw=None)[0].startup_note()
         self.assertIn("疾跑保持", note)
         self.assertNotIn("镜头旋转标定", note)
+        # Still learning: says what works meanwhile and how it gets there.
+        note = _look(ALL_ON, walk=unsure, yaw=_FakeYaw())[0].startup_note()
+        self.assertIn("疾跑保持先只做不靠它的部分", note)
+        self.assertIn("提前刹车、弯道预转向可用前按原有策略巡逻", note)
+        self.assertIn("边走边学", note)
+        self.assertIn("「走路标定（鱼塘）」", note)
+        note = _look(AnticipationOptions(early_brake=True), walk=unsure)[0].startup_note()
+        self.assertIn("可用前按原有策略巡逻", note)
+        self.assertNotIn("疾跑保持", note)
+        # Walking sure, sprinting not yet.
+        note = _look(ALL_ON, walk=_FakeWalk(sprint_ready=False), yaw=_FakeYaw())[0].startup_note()
+        self.assertIn("奔跑模型置信度还不够，疾跑时先按原有策略（疾跑保持只做不靠它的部分）", note)
+        self.assertNotIn("走路标定暂不可用", note)
+        self.assertNotIn("奔跑模型", _look(ALL_ON, walk=_FakeWalk(), yaw=_FakeYaw())[0].startup_note())
+
+    def test_missing_calibrations_stop_the_run_saying_where_to_add_which_task(self) -> None:
+        add_walk = "在「添加任务」的「实验性任务」分组里添加「走路标定（鱼塘）」任务"
+        add_yaw = "在「添加任务」的「实验性任务」分组里添加「镜头旋转标定」任务"
+        ready, unsure, unsaved = _FakeWalk(), _FakeWalk(ready=False), _FakeWalk()
+        unsaved.profile_loaded, unsaved.profile_note = False, "未保存档案"
+
+        def _gaps(
+            options: AnticipationOptions = ALL_ON,
+            *,
+            walk_on: bool = True,
+            walk: _FakeWalk | None = ready,
+            yaw_on: bool = True,
+            yaw_gap: str | None = None,
+        ) -> list[str]:
+            return ilf._patrol_experiment_gaps(options, walk_on=walk_on, walk=walk, yaw_on=yaw_on, yaw_gap=yaw_gap)
+
+        # Everything there, or a walk model still learning: the run starts.
+        self.assertEqual(_gaps(), [])
+        self.assertEqual(_gaps(walk=unsure), [])
+        self.assertEqual(_gaps(AnticipationOptions(), walk_on=False, walk=None, yaw_on=False), [])
+        # The camera yaw profile only for corner pre-turns.
+        self.assertEqual(_gaps(AnticipationOptions(early_brake=True, sprint_hold=True), yaw_on=False), [])
+        all_three = "巡逻寻路实验的「提前刹车」「弯道预转向」「疾跑保持」需要走路标定"
+        yaw_gap = "游戏分辨率 1280×720 还没有镜头旋转标定；请在「实验性任务」中添加并运行「镜头旋转标定」。"
+        for case, lines, needles in (
+            (
+                "walk model off",
+                _gaps(walk_on=False, walk=None),
+                (all_three, "「走路标定（实验性）」没有开启", "鱼塘自动钓鱼的设置里开启它", add_walk),
+            ),
+            ("walk model failed to start", _gaps(walk=None), (all_three, "未能启动", "导出日志")),
+            ("no walk profile", _gaps(walk=unsaved), (all_three, "没有可用的走路标定档案（未保存档案）", add_walk)),
+            (
+                "camera yaw off",
+                _gaps(yaw_on=False),
+                ("「弯道预转向」还需要镜头旋转标定", "「镜头旋转标定（实验）」没有开启", add_yaw),
+            ),
+            ("no camera yaw profile", _gaps(yaw_gap=yaw_gap), (f"「弯道预转向」还需要镜头旋转标定，但{yaw_gap}",)),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(len(lines), 2)
+                for needle in needles:
+                    self.assertIn(needle, lines[0])
+                self.assertIn("鱼塘自动钓鱼没有开始", lines[1])
+        # Both missing: one line each, then how to go on.
+        lines = _gaps(AnticipationOptions(corner_preturn=True), walk_on=False, walk=None, yaw_on=False)
+        self.assertEqual(len(lines), 3)
+        self.assertIn("巡逻寻路实验的「弯道预转向」需要走路标定", lines[0])
+        self.assertIn(add_yaw, lines[1])
 
 
 class PondAnticipationPatrolTests(unittest.TestCase):
@@ -1028,6 +1173,34 @@ class PondAnticipationPatrolTests(unittest.TestCase):
                     self.assertTrue(all(i > presses[-2] for i in turns))
                 self.assertIsNone(walk.patrol._preturn_trace)
 
+    def test_walking_back_leaves_sprint_before_letting_go_of_w(self) -> None:
+        # Standing, the sprint key does nothing, and the walk back would go at sprint.
+        walk = _LookWalk(330.0, options=AnticipationOptions(corner_preturn=True))
+        for _ in range(4):
+            walk.step()
+        self.assertTrue(walk.look.preturn_pending)
+        events = _log_keys(walk)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        walk.runtime.capture = lambda frame=frame: frame
+        on_line = _straight_leg(0.0, 0.0)
+        walk.patrol._plan_fn = lambda _frame: on_line
+        lost = _leg_plan(on_line.target_xy, on_line.preview_xy, found=False)
+        with patch.object(ilf, "_safe_is_sprinting", return_value=True):
+            status, _ = walk.patrol.step(
+                walk.runtime,
+                walk.adapter,
+                frame,
+                lost,
+                now=walk.t,
+                align_camera=True,
+                loop_at_end=True,
+                has_fish_candidate=False,
+                enable_sprint=True,
+            )
+        self.assertEqual(status, "pivoted")
+        self.assertEqual(events[:4], [("down", "sprint"), ("up", "sprint"), ("up", "forward"), ("down", "backward")])
+        self.assertFalse(walk.patrol.currently_sprinting)
+
     def test_sprint_hold_sprints_on_over_a_frame_of_noise(self) -> None:
         straight = _straight_leg(0.0, 0.0)
         lost = _leg_plan(straight.target_xy, straight.preview_xy, found=False)
@@ -1059,6 +1232,37 @@ class PondAnticipationPatrolTests(unittest.TestCase):
         with patch.object(ilf, "_safe_is_sprinting", return_value=True):
             self.assertEqual(_patrol_step(plain, straight, plain_events), ("moved", []))
             self.assertEqual(_patrol_step(plain, jitter, plain_events), ("moved", [("down", "sprint"), ("up", "sprint")]))
+
+    def test_sprint_hold_without_a_sure_walk_model_takes_only_a_frame_of_jitter_on_a_long_straight(self) -> None:
+        straight = _straight_leg(0.0, 0.0)
+        lost = _leg_plan(straight.target_xy, straight.preview_xy, found=False)
+        jitter = _straight_leg(0.0, 17.0)
+        shift = [("down", "sprint"), ("up", "sprint")]
+
+        def _sprinting_walk() -> tuple[_LookWalk, list[tuple[str, object]]]:
+            walk = _LookWalk(900.0, options=AnticipationOptions(sprint_hold=True), walking=True, ready=False)
+            events = _log_keys(walk)
+            walk.patrol.currently_sprinting = True
+            return walk, events
+
+        walk, events = _sprinting_walk()
+        with patch.object(ilf, "_safe_is_sprinting", return_value=True):
+            self.assertEqual(_patrol_step(walk, straight, events), ("moved", []))
+            # The line runs on far ahead: one frame of its angle off the sprinting range is let pass.
+            self.assertEqual(_patrol_step(walk, jitter, events), ("moved", []))
+            self.assertEqual(walk.look.stats["sprint_stops_deferred"], 1)
+            self.assertEqual(_patrol_step(walk, straight, events), ("moved", []))
+            # Not with the line ending nearer than a frame of sprinting and the slide could carry the character.
+            near_end = replace(jitter, reach_px=SPRINT_DEFER_FALLBACK_PX + SPRINT_DEFER_MARGIN_PX - 10.0)
+            self.assertEqual(_patrol_step(walk, near_end, events), ("moved", shift))
+        self.assertEqual((walk.look.stats["sprint_noise_line"], walk.look.stats["sprint_stops_deferred"]), (1, 1))
+        # A dropout needs the walk model's timing: leave sprint at once, as before.
+        walk, events = _sprinting_walk()
+        with patch.object(ilf, "_safe_is_sprinting", return_value=True):
+            self.assertEqual(_patrol_step(walk, straight, events), ("moved", []))
+            status, keys = _patrol_step(walk, lost, events)
+        self.assertEqual((status, keys[:2]), ("moved", shift))
+        self.assertEqual(walk.look.stats["sprint_stops_deferred"], 0)
 
     def test_sprint_hold_leaves_sprint_when_the_line_stays_lost(self) -> None:
         straight = _straight_leg(0.0, 0.0)
@@ -1150,10 +1354,14 @@ class PondAnticipationPatrolTests(unittest.TestCase):
         self.assertIsNotNone(target)
         assert target is not None
         self.assertAlmostEqual(target, 55.0 + 35.0)
-        # Without a walk model: fish in view slow the patrol as usual, nothing brakes early.
-        blind, _ = _look(walk=None)
+        # Without a walk model: nothing brakes early and fish in view slow the patrol as usual, but for those sprint
+        # hold sees will never come into cast range.
+        blind, _ = _look(AnticipationOptions(early_brake=True, corner_preturn=True), walk=None)
         self.assertEqual(ilf._anticipate_fish(blind, [aside], water_mask=None, sprinting=True), (True, None))
         self.assertEqual(ilf._anticipate_fish(blind, [], water_mask=None, sprinting=True), (False, None))
+        blind, _ = _look(walk=None)
+        self.assertEqual(ilf._anticipate_fish(blind, [aside], water_mask=None, sprinting=True), (False, None))
+        self.assertEqual(ilf._anticipate_fish(blind, [near, aside], water_mask=None, sprinting=True), (True, None))
 
     def test_pre_turns_turning_off_the_camera_yaw_profile_stop_for_the_session(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

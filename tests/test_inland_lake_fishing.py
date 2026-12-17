@@ -1240,6 +1240,10 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
                 self.assertEqual(len(runtime.logs), 1)
                 self.assertIn(text, runtime.logs[0])
                 self.assertIn("本次沿用巡逻中实测的镜头速度", runtime.logs[0])
+                # Corner pre-turns need it: nothing said here, the run says why it does not start.
+                self.assertEqual(ilf._load_camera_yaw(runtime, quiet=True), (None, None))
+                self.assertEqual(len(runtime.logs), 1)
+                self.assertIn(text, ilf._camera_yaw_gap(runtime))
 
     def test_issue_769_session_end_refines_the_saved_calibration(self) -> None:
         with tempfile.TemporaryDirectory() as data_dir:
@@ -1274,13 +1278,43 @@ class InlandLakeFishingLoopTests(unittest.TestCase):
             )
             return (result.stop_reason, moves, (round(world.wx, 6), round(world.wy, 6)), world.logs)
 
+        experiments = {"patrol_experiments": True, "early_brake": True, "corner_preturn": True, "sprint_hold": True}
         reason, moves, end, _ = _run(base_params)
-        exp_reason, exp_moves, exp_end, logs = _run(
-            {**base_params, "patrol_experiments": True, "early_brake": True, "corner_preturn": True, "sprint_hold": True}
-        )
-        # No walk model or camera yaw profile to rely on: the same route, turn for turn.
+        # Calibrations there but nothing to rely on yet (still learning): the same route, turn for turn.
+        with patch.object(ilf, "_patrol_experiment_gaps", return_value=[]):
+            exp_reason, exp_moves, exp_end, logs = _run({**base_params, **experiments})
         self.assertEqual((exp_reason, exp_moves, exp_end), (reason, moves, end))
-        self.assertTrue(any("鱼塘寻路实验已开启" in line and "未开启走路标定" in line for line in logs))
+        self.assertTrue(any("鱼塘寻路实验已开启" in line and "走路标定暂不可用" in line for line in logs))
+
+    def test_issue_770_patrol_experiments_without_their_calibrations_do_not_start(self) -> None:
+        world = self._l_route_world()
+        start = (world.wx, world.wy)
+        with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MAAPETIT_DATA_DIR": data_dir}):
+            result = self._run_world(
+                world,
+                params={
+                    "route_end_mode": "stop",
+                    "max_grid_steps": 80,
+                    "no_catch_stop_minutes": 0,
+                    "camera_yaw_calibration": True,
+                    "patrol_experiments": True,
+                    "corner_preturn": True,
+                },
+                fish_detector_fn=lambda _frame: [],
+                aim_side_effect=None,
+            )
+        self.assertFalse(result.succeeded)
+        self.assertEqual(result.stop_reason, "patrol_experiment_calibration_missing")
+        self.assertEqual((world.wx, world.wy), start)
+        text = "\n".join(world.logs)
+        # What is missing, and where to add which task; no word of going on without the camera yaw profile.
+        self.assertIn("「走路标定（实验性）」没有开启", text)
+        self.assertIn("「添加任务」的「实验性任务」分组里添加「走路标定（鱼塘）」任务", text)
+        self.assertIn("「弯道预转向」还需要镜头旋转标定，但游戏分辨率 1280×720 还没有镜头旋转标定", text)
+        self.assertIn("「实验性任务」中添加并运行「镜头旋转标定」", text)
+        self.assertIn("鱼塘自动钓鱼没有开始", text)
+        self.assertNotIn("本次沿用巡逻中实测的镜头速度", text)
+        self.assertNotIn("鱼塘寻路实验已开启", text)
 
     def test_cast_strategy_option_forwards_direct_first_move_and_logs(self) -> None:
         cells = {(0, y): "path" for y in range(0, -5, -1)}

@@ -1255,8 +1255,9 @@ class _ContinuousLinePatrol:
         """
         look = self.anticipation
         after_s, cut_s = look.retrace_holds(trace) if look is not None else (RETRACE_FALLBACK_S, RETRACE_FALLBACK_S)
-        self.stop_walk(adapter)
+        # Leave sprint while still moving: standing, the sprint key does nothing, and the walk back would sprint.
         self.sync_sprint(runtime, adapter, frame, now, want=False)
+        self.stop_walk(adapter)
         runtime.log("弯道预转向冲出了白线：沿原路步行退回，再走路过这个弯。")
         runtime.sleep(BRAKE_SETTLE_S)
         if not self._walk_back(runtime, adapter, after_s):
@@ -3262,22 +3263,101 @@ def _emit_inland_telemetry(
     )
 
 
-def _load_camera_yaw(runtime: Runtime) -> tuple[CameraYawProfile | None, CameraYawStore | None]:
-    """The camera yaw calibration for this resolution and its store, or `(None, None)` with the reason logged."""
+def _load_camera_yaw(
+    runtime: Runtime, *, quiet: bool = False
+) -> tuple[CameraYawProfile | None, CameraYawStore | None]:
+    """The camera yaw calibration for this resolution and its store, or `(None, None)` with the reason logged.
+
+    `quiet`: nothing to say without one (corner pre-turns need it: the run does not start, `_patrol_experiment_gaps`).
+    """
     fallback = "本次沿用巡逻中实测的镜头速度。"
     resolution = camera_yaw_resolution(runtime)
     if resolution is None:
-        runtime.log(f"已开启「镜头旋转标定（实验）」，但未能确定游戏画面分辨率，{fallback}")
+        if not quiet:
+            runtime.log(f"已开启「镜头旋转标定（实验）」，但未能确定游戏画面分辨率，{fallback}")
         return (None, None)
     store = CameraYawStore(resolution)
     profile, status = store.inspect(pointer=current_pointer_settings())
     if status != "ok" or profile is None:
-        runtime.log(
-            f"已开启「镜头旋转标定（实验）」，但{camera_yaw_status_message(status, resolution, profile)}{fallback}"
-        )
+        if not quiet:
+            runtime.log(
+                f"已开启「镜头旋转标定（实验）」，但{camera_yaw_status_message(status, resolution, profile)}{fallback}"
+            )
         return (None, None)
     runtime.log(f"镜头旋转标定（{resolution[0]}×{resolution[1]}）：{describe_camera_yaw_profile(profile)}。")
     return (profile, store)
+
+
+def _camera_yaw_gap(runtime: Runtime) -> str:
+    """Why there is no camera yaw calibration to use now, and where to add which task."""
+    resolution = camera_yaw_resolution(runtime)
+    if resolution is None:
+        return "未能确定游戏画面分辨率，读不到镜头旋转标定。"
+    profile, status = CameraYawStore(resolution).inspect(pointer=current_pointer_settings())
+    return camera_yaw_status_message(status, resolution, profile) or "镜头旋转标定暂不可用。"
+
+
+# Where the calibration tasks are added (the client's 「添加任务」 panel, `group.experimental`) and how they are run.
+_ADD_WALK_CALIBRATION = (
+    "在「添加任务」的「实验性任务」分组里添加「走路标定（鱼塘）」任务，手持鱼竿站在鱼塘白线上运行一次（操作选「标定」）"
+)
+_ADD_CAMERA_YAW_CALIBRATION = (
+    "在「添加任务」的「实验性任务」分组里添加「镜头旋转标定」任务，让角色站在鱼塘白线一段直线的中间运行一次"
+)
+
+
+def _patrol_experiment_gaps(
+    options: AnticipationOptions,
+    *,
+    walk_on: bool,
+    walk: WalkModel | None,
+    yaw_on: bool,
+    yaw_gap: str | None,
+) -> list[str]:
+    """What the patrol experiments switched on need and do not have: log lines saying where to add which task.
+
+    All three need the walk model (「走路标定（实验性）」, issue #768) running on a saved profile for this game view;
+    corner pre-turns also the camera yaw profile (「镜头旋转标定（实验）」, issue #769), `yaw_gap` saying why there is
+    none to use (`None`: there is one, or the switch is off). A walk model still learning is no gap: the strategies
+    wait for it (`PatrolAnticipation.startup_note`). Empty when nothing is missing.
+    """
+    names = [
+        name
+        for name, on in (
+            ("提前刹车", options.early_brake),
+            ("弯道预转向", options.corner_preturn),
+            ("疾跑保持", options.sprint_hold),
+        )
+        if on
+    ]
+    if not names:
+        return []
+    lines: list[str] = []
+    need = f"巡逻寻路实验的{''.join(f'「{name}」' for name in names)}需要走路标定"
+    if not walk_on:
+        lines.append(
+            f"{need}，但本任务的「走路标定（实验性）」没有开启：请在鱼塘自动钓鱼的设置里开启它；"
+            f"还没有走路标定档案的话，先{_ADD_WALK_CALIBRATION}。"
+        )
+    elif walk is None:
+        lines.append(f"{need}，但「走路标定（实验性）」未能启动，原因见日志文件（「设置 → 调试 → 导出日志」）。")
+    elif not walk.profile_loaded:
+        note = walk.profile_note or "还没有走路标定档案"
+        lines.append(f"{need}，但当前游戏画面没有可用的走路标定档案（{note}）：请{_ADD_WALK_CALIBRATION}。")
+    if options.corner_preturn:
+        need = "巡逻寻路实验的「弯道预转向」还需要镜头旋转标定"
+        if not yaw_on:
+            lines.append(
+                f"{need}，但本任务的「镜头旋转标定（实验）」没有开启：请在鱼塘自动钓鱼的设置里开启它；"
+                f"还没有镜头旋转标定的话，先{_ADD_CAMERA_YAW_CALIBRATION}。"
+            )
+        elif yaw_gap is not None:
+            lines.append(f"{need}，但{yaw_gap}")
+    if lines:
+        lines.append(
+            "鱼塘自动钓鱼没有开始：补齐上面的标定后再运行；暂时不想标定的话，可以先关闭「巡逻寻路实验」或上面提到的子选项。"
+        )
+    return lines
 
 
 def _save_camera_yaw_refinement(runtime: Runtime, store: CameraYawStore, learner: CameraYawLearner) -> None:
@@ -3326,8 +3406,8 @@ def _anticipate_fish(
 ) -> tuple[bool, float | None]:
     """`(has_fish_candidate, brake_target_px)` for a patrol step with the look-ahead experiments on.
 
-    No fish in cast range yet (those stop the patrol before this). Without a walk model to rely on, fish in view
-    slow the patrol as usual and nothing brakes early.
+    No fish in cast range yet (those stop the patrol before this). Without a walk model to rely on, nothing brakes
+    early and fish in view slow the patrol as usual, but for those sprint hold sees will never come into cast range.
     """
     outlook = (
         look.fish_outlook(
@@ -3339,10 +3419,12 @@ def _anticipate_fish(
         else None
     )
     if look.options.sprint_hold:
+        # Without the walk model's timing the margin plays no part: nothing to learn it from.
+        timed = outlook if outlook is not None and outlook.timed else None
         look.note_sprint_choice(
             sprinting=sprinting,
-            fish_in_view=outlook is not None and outlook.band is not None,
-            slow_down=outlook is not None and outlook.slow_down,
+            fish_in_view=timed is not None and timed.band is not None,
+            slow_down=timed is not None and timed.slow_down,
         )
     if outlook is None:
         return (bool(castable), None)
@@ -3512,8 +3594,11 @@ def run_inland_lake_fishing(
             runtime.log(f"焕彩截图目录无效，本次不保存截图：{exc}")
     align_camera = bool(params.get("align_camera", True))
     enable_sprint = bool(params.get("enable_sprint", True))
+    look_options = AnticipationOptions.from_params(params)
+    camera_yaw_on = params.get("camera_yaw_calibration") is True
+    # Corner pre-turns cannot do without the profile: the run does not start then, and says so (`gaps` below).
     camera_yaw, camera_yaw_store = (
-        _load_camera_yaw(runtime) if params.get("camera_yaw_calibration") is True else (None, None)
+        _load_camera_yaw(runtime, quiet=look_options.corner_preturn) if camera_yaw_on else (None, None)
     )
     approach_shore = bool(params.get("approach_shore", True))
     target_quality = normalize_fish_target_quality(params.get("target_quality", "all"))
@@ -3664,8 +3749,20 @@ def run_inland_lake_fishing(
                     False, 0, 0, 0, 0, "cast_aim_calibration_missing"
                 )
 
-        look_options = AnticipationOptions.from_params(params)
         if look_options.enabled:
+            gaps = _patrol_experiment_gaps(
+                look_options,
+                walk_on=params.get("walk_model") is True,
+                walk=patrol.walk_tracker,
+                yaw_on=camera_yaw_on,
+                yaw_gap=_camera_yaw_gap(runtime) if camera_yaw_on and camera_yaw is None else None,
+            )
+            if gaps:
+                for line in gaps:
+                    runtime.log(line)
+                counters.stop_reason = "缺少巡逻寻路实验所需的标定"
+                counters.telemetry_stop_reason = "patrol_experiment_calibration_missing"
+                return InlandLakeFishingResult(False, 0, 0, 0, 0, "patrol_experiment_calibration_missing")
             look = PatrolAnticipation(
                 look_options,
                 backend=seg_backend,

@@ -10,15 +10,18 @@ act on where the character will be instead of where the frame shows it:
   the way it came and takes that bend walking.
 - Sprint hold keeps sprinting past fish that will not come into cast range, or not yet; a reason to leave sprint that
   one frame alone shows (a misread fish shadow, the line's angle jittering, a brief dropout) is checked on one more
-  frame of sprinting first.
+  frame of sprinting first. Without a walk model to rely on it keeps the parts that need none: fish that will never
+  come into cast range are passed, and the line's angle only on a frame with the line running on far ahead.
 
 The walk model (走路标定, issue #768) gives the speed and how far the character slides after letting go; the camera
-yaw profile (镜头旋转标定, `navigation.camera_yaw`, issue #769) gives the mouse counts for a turn of the view. While
-either is switched off, uncalibrated or unsure, the strategies that need it leave the patrol to its usual behaviour.
+yaw profile (镜头旋转标定, `navigation.camera_yaw`, issue #769) gives the mouse counts for a turn of the view. A run
+with a strategy switched on and a calibration it needs switched off or never made does not start (the fishing
+action says where to add which calibration task); while one is still unsure, the strategies that need it leave the
+patrol to its usual behaviour.
 Pre-turns also check the profile: when the camera keeps turning further or shorter than it says, they stop for the
 session and report it (`on_yaw_mismatch`). What is learned here is kept per game content size: the input latency on
-top of the measured frame age, the timing and second-turn corrections of pre-turns, and the margin sprint hold keeps
-before a fish.
+top of the measured frame age, when the second turn of a pre-turn comes and how far it turns, and the margin sprint
+hold keeps before a fish.
 """
 from __future__ import annotations
 
@@ -118,8 +121,12 @@ PRETURN_ALIGN_MAX_BEND_DEG: float = 12.0
 PRETURN_FAIL_LIMIT: int = 2
 PRETURN_FAIL_WINDOW: int = 4
 PRETURN_FAIL_BEARING_DEG: float = 58.0
-PRETURN_LEAD_MIN_S: float = -0.20
-PRETURN_LEAD_MAX_S: float = 0.30
+# Out of a pre-turn off the next leg toward the outside of the bend, with the line still in view, the second turn came
+# too late (at sprint speed, say): next time it comes that much earlier, the cut that much shorter, never before the
+# first turn; toward the inside, later. Learned per kind of bend and gait, within these bounds (s). Only running off
+# the line moves the first turn earlier (sprint cornering, `SPRINT_CORNER_LEAD_UP_S`).
+PRETURN_SECOND_LEAD_MIN_S: float = -0.20
+PRETURN_SECOND_LEAD_MAX_S: float = 0.30
 PRETURN_TURN_FIX_MAX_DEG: float = 25.0
 # Each pre-turn also checks the camera yaw profile: how far the camera turned (the bend, less what was left of it
 # after) over how far the profile said the counts sent would turn it. Over bends of `PRETURN_YAW_CHECK_MIN_DEG` or
@@ -180,6 +187,10 @@ SPRINT_DEFER_FAIL_LIMIT: int = 2
 SPRINT_DEFER_FAIL_WINDOW: int = 4
 # Patrol side: only an off-line distance up to this far may be noise (the sprinting limit is 110 px).
 SPRINT_DEFER_MAX_DIST_PX: float = 150.0
+# Without a walk model to rely on for sprinting: what one more frame of sprinting and the slide after it are taken to
+# cover (screen px; about what the walk model's starting values give at the usual frame period), in proportion on a
+# slower one. Only the line's angle (`line`) is let pass then, with the line running on that far and the margin.
+SPRINT_DEFER_FALLBACK_PX: float = 300.0
 
 SAMPLE_WINDOW: int = 24
 MIN_SAMPLES: int = 3
@@ -200,6 +211,12 @@ class WalkModel(Protocol):
 
     Distances are 1280x720 screen px along the screen's y axis (straight ahead), times `time.perf_counter` seconds.
     """
+
+    @property
+    def profile_loaded(self) -> bool: ...
+
+    @property
+    def profile_note(self) -> str: ...
 
     @property
     def model_ready(self) -> bool: ...
@@ -384,13 +401,17 @@ def read_bend(
 
 @dataclass(frozen=True)
 class PreturnPlan:
-    """Walk `wait_s`, turn `first_deg` toward the bend, walk `cut_s` across it, turn `second_deg` onto the next leg."""
+    """Walk `wait_s`, turn `first_deg` toward the bend, walk `cut_s` across it, turn `second_deg` onto the next leg.
+
+    `second_lead_s`: how much shorter than the geometry `cut_s` was made, for a second turn that comes late.
+    """
 
     wait_s: float
     first_deg: float
     cut_s: float
     second_deg: float
     late: bool
+    second_lead_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -635,11 +656,14 @@ class FishOutlook:
     """The fish to stop for (`target_px` of walking on, its cast band) and whether not to sprint for it.
 
     `slow_down` is what the patrol takes as a fish candidate: leave sprint (or do not start it) for this fish.
+    `timed`: from the walk model's timing; without it any fish that can come into cast range slows the patrol, as
+    usual, and nothing is aimed at or learned.
     """
 
     target_px: float | None
     band: tuple[float, float] | None
     slow_down: bool
+    timed: bool = True
 
 
 @dataclass
@@ -690,11 +714,11 @@ class PatrolAnticipation:
         self._latency: dict[Gait, RobustSeries] = {
             g: RobustSeries(series.get(self._latency_key(g), ()), floor=0.04) for g in GAITS
         }
-        self._preturn_lead, self._preturn_turn = _preturn_learning(series)
+        self._preturn_second, self._preturn_turn = _preturn_learning(series)
         # Pre-turn learning as loaded and the profile's counts a degree it was learned with: what is saved again when
         # this session's pre-turns find the profile off.
         self._preturn_baseline: dict[str, list[float]] = {
-            k: [float(v) for v in vs] for k, vs in series.items() if k.startswith(("preturn_lead/", "preturn_turn/"))
+            k: [float(v) for v in vs] for k, vs in series.items() if k.startswith(("preturn_second/", "preturn_turn/"))
         }
         learned_with = scalars.get("preturn_counts_per_deg")
         self._preturn_counts_per_deg: float | None = (
@@ -908,23 +932,28 @@ class PatrolAnticipation:
         separated: Callable[[FishShadow], bool],
         sprinting: bool,
     ) -> FishOutlook | None:
-        """The first fish to stop for, and whether not to sprint for it; `None` without a walk model to rely on.
+        """The first fish to stop for, and whether not to sprint for it.
 
         Fish that will never come into cast range walking on (too far to the side, behind, across land) are left
         out. Without sprint hold any other fish keeps the patrol from sprinting, as usual. With it, walking stays
         walking toward such a fish, and sprinting goes on until the fish's cast band starts within the sprint
         stopping distance, one more frame and the learned margin; with early braking on as well, sprinting goes on
         and the brake stops the slide in the band.
+
+        Without a walk model to rely on (or a frame it timed), sprint hold only leaves out the fish that will never
+        come into cast range (`timed=False`), and without sprint hold it is `None`: fish in view as usual.
         """
         gait: Gait = "sprint" if sprinting else "walk"
         prediction = self.predict_stop(gait)
-        if prediction is None:
+        if prediction is None and not self.options.sprint_hold:
             return None
+        reachable = [band for fish in fishes if (band := fish_band_advance(fish)) is not None and not separated(fish)]
+        if prediction is None:
+            if not reachable:
+                return FishOutlook(None, None, False, timed=False)
+            return FishOutlook(None, min(reachable), True, timed=False)
         best: tuple[float, tuple[float, float]] | None = None
-        for fish in fishes:
-            band = fish_band_advance(fish)
-            if band is None or separated(fish):
-                continue
+        for band in reachable:
             target = band[0] + self.entry_margin_px(gait, band)
             if best is None or target < best[0]:
                 best = (target, band)
@@ -975,10 +1004,11 @@ class PatrolAnticipation:
         """Sprinting, and this frame says leave sprint (`kind`): whether to sprint on for one more frame to see.
 
         `hazard_px`: how far ahead what it is for lies (a fish's cast band, the line's end or corner ahead; for
-        `lost`, how far the line ran on in the frame before, a frame of sprinting ago). Only with sprint hold and a
-        walk model to rely on for sprinting, never two frames in a row or for two reasons in one (it is real then:
-        leave sprint), and only while one more frame of sprinting and the sprint slide end `SPRINT_DEFER_MARGIN_PX`
-        short of it. `may_defer=False`: the reason is known to be real; only the bookkeeping.
+        `lost`, how far the line ran on in the frame before, a frame of sprinting ago). Only with sprint hold, never
+        two frames in a row or for two reasons in one (it is real then: leave sprint), and only while one more frame
+        of sprinting and the sprint slide end `SPRINT_DEFER_MARGIN_PX` short of it: as the walk model predicts them,
+        or without one to rely on for sprinting, for the line's angle only, `SPRINT_DEFER_FALLBACK_PX` at the usual
+        frame period. `may_defer=False`: the reason is known to be real; only the bookkeeping.
         """
         if not self.options.sprint_hold or self._sprint_defer_off:
             return False
@@ -994,10 +1024,16 @@ class PatrolAnticipation:
         if not may_defer:
             return False
         prediction = self.predict_stop("sprint")
-        if prediction is None:
+        if prediction is not None:
+            ahead = float(hazard_px) - (prediction.tick_px if kind == "lost" else 0.0)
+            room = prediction.stop_px + prediction.tick_px
+        elif kind == "line":
+            ahead = float(hazard_px)
+            room = SPRINT_DEFER_FALLBACK_PX * max(1.0, self.tick_period_s / TICK_PRIOR_S)
+        else:
+            # A misread fish or a dropout needs the walk model's timing: where the slide ends, how far blind.
             return False
-        ahead = float(hazard_px) - (prediction.tick_px if kind == "lost" else 0.0)
-        if not ahead - (prediction.stop_px + prediction.tick_px) >= SPRINT_DEFER_MARGIN_PX:
+        if not ahead - room >= SPRINT_DEFER_MARGIN_PX:
             return False
         self._sprint_defer = (self._tick, kind)
         self.stats["sprint_stops_deferred"] += 1
@@ -1105,10 +1141,15 @@ class PatrolAnticipation:
         """
         self._check_yaw_profile()
         key = (bend.kind, prediction.gait)
-        lead_est = self._preturn_lead[key].estimate()
-        lead = 0.0 if lead_est is None else max(PRETURN_LEAD_MIN_S, min(PRETURN_LEAD_MAX_S, lead_est))
-        if prediction.gait == "sprint" and self.sprint_corners_active:
-            lead += self.sprint_corner_lead_s
+        # The first turn comes earlier only after running off the line at sprint corners; a late second turn is
+        # made up on the cut.
+        lead = self.sprint_corner_lead_s if prediction.gait == "sprint" and self.sprint_corners_active else 0.0
+        second_est = self._preturn_second[key].estimate()
+        second_lead = (
+            0.0
+            if second_est is None
+            else max(PRETURN_SECOND_LEAD_MIN_S, min(PRETURN_SECOND_LEAD_MAX_S, second_est))
+        )
         fix_est = self._preturn_turn[key].estimate()
         fix = 0.0 if fix_est is None else max(-PRETURN_TURN_FIX_MAX_DEG, min(PRETURN_TURN_FIX_MAX_DEG, fix_est))
         moved = prediction.speed_px_s * max(0.0, prediction.frame_age_s + prediction.latency_s + lead)
@@ -1121,8 +1162,10 @@ class PatrolAnticipation:
         second = plan.second_deg + fix
         if second < 0.0:
             return None
+        # Never before the first turn: at most both at once.
+        second_lead = min(second_lead, plan.cut_s)
         return (
-            PreturnPlan(plan.wait_s, plan.first_deg, plan.cut_s, second, plan.late),
+            PreturnPlan(plan.wait_s, plan.first_deg, plan.cut_s - second_lead, second, plan.late, second_lead),
             lead,
             fix,
         )
@@ -1197,7 +1240,9 @@ class PatrolAnticipation:
             self._pending_preturn = None
             return PreturnCheck(sprint_corner=sprint_corner)
         heading, offset = alignment
-        # Still turned short of the next leg (+), and off it toward the outside of the bend (+): turned too late.
+        # Still turned short of the next leg (+), and off it toward the outside of the bend (+): the second turn came
+        # too late. Each second it is late carries the character that much farther along the cut, which crosses the
+        # next leg at the second turn's angle.
         short = heading * side
         outside = offset * side
         planned_deg = pending.plan.first_deg + pending.plan.second_deg
@@ -1206,9 +1251,12 @@ class PatrolAnticipation:
         key = (kind, pending.gait)
         self._preturn_turn[key].add(pending.turn_fix_deg + short)
         if v_ground > 1.0:
-            sine = max(0.3, math.sin(math.radians(pending.bend.turn_deg)))
-            self._preturn_lead[key].add(
-                max(PRETURN_LEAD_MIN_S, min(PRETURN_LEAD_MAX_S, pending.lead_s + outside / (v_ground * sine)))
+            sine = max(0.3, math.sin(math.radians(pending.plan.second_deg)))
+            self._preturn_second[key].add(
+                max(
+                    PRETURN_SECOND_LEAD_MIN_S,
+                    min(PRETURN_SECOND_LEAD_MAX_S, pending.plan.second_lead_s + outside / (v_ground * sine)),
+                )
             )
         self.stats["preturn_abs_offset_px"] += int(round(abs(offset)))
         self.stats["preturn_abs_heading_deg"] += int(round(abs(heading)))
@@ -1249,7 +1297,7 @@ class PatrolAnticipation:
         learned_with, self._preturn_counts_per_deg = self._preturn_counts_per_deg, current
         if learned_with is None or abs(current / learned_with - 1.0) <= PRETURN_YAW_RECALIBRATED:
             return
-        self._preturn_lead, self._preturn_turn = _preturn_learning({})
+        self._preturn_second, self._preturn_turn = _preturn_learning({})
         self._preturn_baseline = {}
         self._preturn_baseline_counts_per_deg = None
         self.sprint_corner_lead_s = self._sprint_corner_lead_baseline = 0.0
@@ -1329,9 +1377,30 @@ class PatrolAnticipation:
         text = f"鱼塘寻路实验已开启：{'、'.join(names)}。"
         reason = self.walk_unavailable_reason()
         if reason is not None:
-            text += f"走路标定暂不可用（{reason}），可用前按原有策略巡逻。"
-        elif self.options.corner_preturn and self.yaw() is None:
-            text += "镜头旋转标定暂不可用，弯道预转向可用前按原有策略转弯。"
+            text += f"走路标定暂不可用（{reason}）"
+            if self.options.sprint_hold:
+                waiting = [
+                    name
+                    for name, on in (("提前刹车", self.options.early_brake), ("弯道预转向", self.options.corner_preturn))
+                    if on
+                ]
+                text += (
+                    "，疾跑保持先只做不靠它的部分：不为到不了抛竿范围的鱼影退出疾跑，"
+                    "白线前方够长时白线走向只出现一帧的变化先多跑一帧确认"
+                )
+                text += f"；{'、'.join(waiting)}可用前按原有策略巡逻。" if waiting else "。"
+            else:
+                text += "，可用前按原有策略巡逻。"
+            if self._walk_model() is not None:
+                text += "巡逻中会边走边学，置信度够了自动生效；也可以在「实验性任务」中再运行一次「走路标定（鱼塘）」。"
+        else:
+            if self.walk("sprint") is None:
+                text += (
+                    f"奔跑模型置信度还不够，疾跑时先按原有策略{'（疾跑保持只做不靠它的部分）' if self.options.sprint_hold else ''}"
+                    "，巡逻中会边走边学，置信度够了自动生效。"
+                )
+            if self.options.corner_preturn and self.yaw() is None:
+                text += "镜头旋转标定暂不可用，弯道预转向可用前按原有策略转弯。"
         if self.store_was_unreadable:
             text += "已有的寻路实验学习数据无法读取，本次重新学习。"
         return text
@@ -1378,8 +1447,8 @@ class PatrolAnticipation:
         learned_with = self._preturn_counts_per_deg
         corner_lead = self.sprint_corner_lead_s
         if self.yaw_mismatch_ratio is None:
-            for (kind, gait), s in self._preturn_lead.items():
-                series[f"preturn_lead/{kind}/{gait}"] = s.values
+            for (kind, gait), s in self._preturn_second.items():
+                series[f"preturn_second/{kind}/{gait}"] = s.values
             for (kind, gait), s in self._preturn_turn.items():
                 series[f"preturn_turn/{kind}/{gait}"] = s.values
         else:
@@ -1399,14 +1468,14 @@ class PatrolAnticipation:
 def _preturn_learning(
     series: Mapping[str, Sequence[float]],
 ) -> tuple[dict[tuple[BendKind, Gait], RobustSeries], dict[tuple[BendKind, Gait], RobustSeries]]:
-    """Pre-turn timing (s) and second-turn correction (deg) series by kind of bend and gait, from saved `series`."""
-    lead = {
-        (k, g): RobustSeries(series.get(f"preturn_lead/{k}/{g}", ()), floor=0.03) for k in BEND_KINDS for g in GAITS
+    """How much earlier the second turn comes (s) and its correction (deg), by kind of bend and gait, from `series`."""
+    second = {
+        (k, g): RobustSeries(series.get(f"preturn_second/{k}/{g}", ()), floor=0.03) for k in BEND_KINDS for g in GAITS
     }
     turn = {
         (k, g): RobustSeries(series.get(f"preturn_turn/{k}/{g}", ()), floor=4.0) for k in BEND_KINDS for g in GAITS
     }
-    return lead, turn
+    return second, turn
 
 
 def _kind_zh(kind: BendKind) -> str:
