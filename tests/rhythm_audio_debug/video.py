@@ -47,6 +47,11 @@ def fit_frame(frame: np.ndarray, max_w: int, max_h: int) -> np.ndarray:
                       interpolation=cv2.INTER_AREA)
 
 
+def blur_frame(frame: np.ndarray) -> np.ndarray:
+    """Blur a frame enough that no text (UID, names) stays readable."""
+    return cv2.GaussianBlur(frame, (0, 0), 6)
+
+
 def to_photo_image(frame: np.ndarray, tk_module):
     """Convert a BGR frame to a Tk PhotoImage without Pillow."""
     ok, buf = cv2.imencode(".png", frame)

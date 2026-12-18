@@ -20,7 +20,7 @@
 | `src/maapetit/agent/rhythm_vision.py` | `run_rhythm_session` 的相位机与按键调度，`RhythmAudioSource` 接口与音频谱面接入 |
 | `src/maapetit/agent/daily/exploration.py` | 读取 `MaaPetit_Assist_Rhythm_Audio`，按游戏窗口所属进程启动和停止采集，记录降级日志 |
 | `resource/audio/rhythm/` | `a.npy`、`w.npy`、`d.npy`、`whoosh.npy`、`countdown_beep.npy` |
-| `tests/rhythm_audio_debug/` | 录屏调试 UI，用真实视频时间轴核对谱面 |
+| `tests/rhythm_audio_debug/` | 录屏调试 UI：把预编码谱库对齐到录屏，核对逐轮选键并编辑谱面 |
 | `client/src/components/ResidentAssistModal.tsx` | 「自动节奏挑战」卡片里的「音频识别」开关 |
 
 ## 运行链路
@@ -169,32 +169,58 @@ uv run --no-project --with numpy==1.26.4 --with scipy==1.13.1 python tests/fixtu
 
 ## 调试 UI
 
-`tests/rhythm_audio_debug/` 用一段录屏回放真实时间轴，把音频模块检出的音符画在 L 行上，用来核对「模块认为的谱面」和视频里主持人的动作。
+`tests/rhythm_audio_debug/` 用一段录屏核对预编码谱库：把 `charts.json` 里的谱面对齐到录屏，逐轮显示每个音选了哪个键、检测器听到了什么，并可以直接在时间轴上修改谱面。每张谱固定节奏和每轮的同键关系（`pattern` 里同一字母的音按同一个键），按键每轮随机，所以每轮只需要判断 X/Y/Z 各是 A/W/D 中的哪个。
 
-在仓库根目录执行，不带任何参数也能启动：
+在仓库根目录执行；不带参数也能启动，视频区就是「点击选择录屏」按钮：
 
 ```bash
-uv run python -m tests.rhythm_audio_debug
+uv run python -m tests.rhythm_audio_debug --video "path/to/recording.mp4" --charts "path/to/charts.json"
 ```
 
-本机没有 ffmpeg 时，用 `uv run --with imageio-ffmpeg python -m tests.rhythm_audio_debug` 临时带上 `imageio-ffmpeg`。启动后不会自动弹文件选择框，视频区域本身是「点击选择录屏」大按钮；选中并加载成功后按钮消失。工具栏的「打开视频…」可以在加载后随时切换。
+本机没有 ffmpeg 时，用 `uv run --with imageio-ffmpeg` 临时带上 `imageio-ffmpeg`。
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--video` | 无 | 启动即加载该录屏 |
-| `--audio` | 自动抽取 | 复用已抽好的 48 kHz 单声道 WAV |
+| `--video` | 无 | 启动即加载该录屏；录屏没有音轨时自动用同目录同名的 `.m4a` 等音频 |
+| `--audio` | 自动 | 指定音频：WAV 直接用，其它格式经 ffmpeg 转换 |
+| `--charts` | 自动查找 | 谱库；依次找 `resource/audio/rhythm/charts.json`，以及仓库和上三级目录里的 `.build/rhythm-charts/charts.json` |
 | `--ffmpeg` | 自动查找 | 显式指定 ffmpeg，查找顺序为 PATH、`imageio-ffmpeg`、`3rd/` 便携版 |
-| `--bar` | 自动 | 强制小节时长 |
+| `--bar` | 自动 | 强制检测器的小节时长 |
 | `--start` | 第一轮前 0.5 s | 加载后跳到的秒数 |
-| `--check` | 关闭 | 只分析并打印 L 表，不开窗口，必须配合 `--video` |
+| `--check` | 关闭 | 只打印谱面识别、逐轮选键和待核对清单，不开窗口，必须配合 `--video` |
+| `--snapshot` | 无 | 加载后把窗口截成 PNG 并退出，游戏画面模糊处理 |
 
-首次加载会在视频同目录生成 `<视频名>_rhythm_debug/`，包含 48 kHz 单声道 WAV 和 960x540@30 的预览代理。视频按时间戳逐帧 seek，长时间播放不会逐渐跑在时间轴前面。
+首次加载会在视频同目录生成 `<视频名>_rhythm_debug/`，包含 48 kHz 单声道 WAV 和 960 宽 @30 fps 的预览代理。
 
 ![调试 UI 截图](../../images/rhythm-audio/debug-ui.png)
 
-*困难局 S2 R02，L 行显示十六分格与检出的音符。*
+*一段实机录屏里「星空漫游指北·困难」的 R08（同键 XYZZ），选中第 6 位的音；游戏画面已模糊。*
 
-时间轴只用 L 行：PLAY 段音频在多人或干扰环境下很乱，不参与判定。`grid phase` 可以平移十六分格，`view rounds` 控制可见回合数，0 表示显示全部。
+识别与选键分四步：
+
+1. 检测器对整段音频算出 A/W/D 的模板匹配曲线（`key_curves`）和 whoosh 曲线，再挑出音符，与运行时是同一套模板和参数。
+2. 每张谱的音符、LISTEN 窗口和回合起点在 5 ms 网格上与检出做互相关，取得分最高、互不重叠的谱面；命中至少 max(6, 期望音数的一半) 且 F1 ≥ 0.5 才接受。谱面选择框也可以手动指定一张谱。
+3. 用命中的音符和 whoosh 峰做最小二乘，拟合起点和小节长度，残差超过 25 ms 的点不参与。
+4. 每个音在格点附近 ±0.35 个十六分内取各键曲线的最大值，枚举 X/Y/Z 到 A/W/D 的所有一一对应，取总分最高者；「余量」是最佳与次佳分配的分差。
+
+时间轴有三行：
+
+- 谱面：颜色是本轮选中的键（红 A、绿 W、蓝 D）。实心表示检出且同键，黄角表示检测器听到的是别的键，浅色表示没检出但该键得分不低于 0.40，空心表示没有证据；橙色虚框加「?」、「½」、「•」分别表示待核对、半格和未保存的修改；PLAY 段的虚线框是玩家要按的位置。
+- 检出：检测器挑出的音符，底部带黄脚的不在谱上。
+- 证据：A/W/D 三条匹配曲线和灰色的 whoosh 曲线。
+
+右侧「待核对清单」按时间列出需要人工确认的位置，N/P 逐项跳转：
+
+| 类型 | 含义 |
+| --- | --- |
+| 待核对 | 谱上标记了 `unsure` 的音 |
+| 半拍 | 落在半格（三十二分）上的音 |
+| 听不到 | 没有检出，三个键的得分都低于 0.30 |
+| 方向 | 检测器听到的键和按同键关系选出的键不同 |
+| 多出 | LISTEN 窗口里有得分不低于 0.50 的检出不在谱上 |
+| 分配 | 本轮余量低于 0.15 |
+
+播放跟随声卡的播放位置，可以降到 0.75× 或 0.5×（音调随之降低）、循环当前回合，也可以在谱面音符和玩家应按的位置叠加 A/W/D 三种音高的提示音。打开「编辑谱面」（E）后可以加音、改组、标记待核对和删除，改动立即重算本轮选键；Ctrl+S 保存时，第一次把原文件留作 `charts.json.bak`，之后整文件原子替换。谱库格式、完整的界面说明和快捷键见 `tests/rhythm_audio_debug/README.md`。
 
 ## 测试与验证
 
@@ -203,11 +229,13 @@ uv run --frozen pytest tests/test_rhythm_dsp.py tests/test_rhythm_audio.py tests
 ```
 
 - `test_rhythm_dsp.py`：`rhythm_dsp.py` 与 scipy 参考数据逐项比对，包括流式与整段一致、HPSS 中值网络与 `np.median` 一致、各种 WAV 格式。
-- `test_rhythm_audio.py`：模板、HPSS、NCC、流式检测的确定性与重置、回合字符串、曲目切分、3-2-1 拍子时钟与动态格数。
+- `test_rhythm_audio.py`：模板、HPSS、NCC、整段匹配曲线（`key_curves`）的峰位与复用、流式检测的确定性与重置、回合字符串、曲目切分、3-2-1 拍子时钟与动态格数。
 - `test_rhythm_audio_runtime.py`：在假采集上验证读游标的预卷与跟读、结束会话与采集中断时检测线程退出、丢失音频补静音、3-2-1 时间轴、谱面窗口与最近 whoosh 锚点、谱面窗口吸附到 LISTEN 起点、拍子重锚与 0.3 s 容差、whoosh 加权拍长、无截屏的相位时钟及其从首个有效 whoosh 起算。
 - `test_rhythm_vision.py`：视觉解析与调度、音频谱面与晚到音符补入、音频独占模式、异常小节替换、相位时钟中断后退出、标准 bar 按键排程、banner 延迟与每轮按键偏差日志，以及音频不可用时整场改用视觉。
 
 离线验证使用一局困难曲的实机录屏（13 个回合）：谱面 13/13 回合、47 个音符与手工核对表逐格一致。
+
+预编码谱面取自 8 首曲子各 3 个难度的参考录屏。在这 24 段录屏上，调试 UI 不看文件名也能 24/24 认出谱面，逐轮选出的按键与提取谱面时记录的一致（1153 个音）。另一段包含简单、困难两局的实机录屏，26 轮选键与手工核对表全部一致。
 
 ## 限制与排障
 
@@ -224,9 +252,10 @@ uv run --frozen pytest tests/test_rhythm_dsp.py tests/test_rhythm_audio.py tests
 ## 源码索引
 
 - `src/maapetit/agent/rhythm_dsp.py`：`BlockCorrelator`、`FirStream`、`Resampler`、`hpss_percussive_range`。
-- `src/maapetit/agent/rhythm_audio.py`：`RhythmAudioDetector`、`analyze`、`build_rounds`。
+- `src/maapetit/agent/rhythm_audio.py`：`RhythmAudioDetector`、`analyze`、`key_curves`、`notes_from_curves`、`build_rounds`。
 - `src/maapetit/agent/rhythm_audio_runtime.py`：`RhythmAudioRuntime`。
 - `src/maapetit/agent/rhythm_vision.py`：`run_rhythm_session`、`RhythmAudioSource`、`sanitize_bar_duration`、`parse_listen_notes`。
 - `src/maapetit/agent/daily/exploration.py`：`_open_rhythm_audio`、`_feature_enabled("MaaPetit_Assist_Rhythm_Audio", True)`。
 - `tasks/Exploration.json`：`AssistRhythmAudio` 选项与 `rhythm_assist` 设置分组。
+- `tests/rhythm_audio_debug/charts.py`：谱库读写、谱面识别与对齐、逐轮选键、待核对规则。
 - `tests/rhythm_audio_debug/README.md`：调试 UI 的详细说明。

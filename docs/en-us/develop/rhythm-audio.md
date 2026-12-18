@@ -20,7 +20,7 @@ Auto-Rhythm Challenge reads the host's demonstration from the game audio by defa
 | `src/maapetit/agent/rhythm_vision.py` | `run_rhythm_session` phase machine and key scheduler, the `RhythmAudioSource` interface and audio chart integration |
 | `src/maapetit/agent/daily/exploration.py` | Reads `MaaPetit_Assist_Rhythm_Audio`, starts and stops capture for the process that owns the game window, logs fallbacks |
 | `resource/audio/rhythm/` | `a.npy`, `w.npy`, `d.npy`, `whoosh.npy`, `countdown_beep.npy` |
-| `tests/rhythm_audio_debug/` | Recording-based debug UI for checking the chart on the real timeline |
+| `tests/rhythm_audio_debug/` | Recording-based debug UI: aligns the pre-encoded chart library to a recording, checks each round's key choice and edits the charts |
 | `client/src/components/ResidentAssistModal.tsx` | The Audio recognition switch in the Auto-Rhythm Challenge card |
 
 ## Runtime Pipeline
@@ -169,32 +169,58 @@ Fallback order:
 
 ## Debug UI
 
-`tests/rhythm_audio_debug/` replays a recording on its real timeline and draws the notes the audio module detects on the L row, so the module's chart can be checked against the host's moves in the video.
+`tests/rhythm_audio_debug/` checks the pre-encoded chart library against a recording: it aligns the charts in `charts.json` to the recording, shows for each round which key every note gets and what the detector heard, and lets you edit the charts on the timeline. Each chart fixes the rhythm and, for every round, which notes share a key (notes with the same letter in `pattern` take the same key); the keys themselves change at random every round, so each round only has to decide which of A/W/D each of X/Y/Z is.
 
-Run it from the repository root; it starts without arguments:
+Run it from the repository root; without arguments the video area is a "click to choose a recording" button:
 
 ```bash
-uv run python -m tests.rhythm_audio_debug
+uv run python -m tests.rhythm_audio_debug --video "path/to/recording.mp4" --charts "path/to/charts.json"
 ```
 
-Without ffmpeg on the machine, use `uv run --with imageio-ffmpeg python -m tests.rhythm_audio_debug` to bring in `imageio-ffmpeg` for that run. No file dialog opens at startup; the video area itself is a large "click to choose a recording" button that disappears once a video loads. The toolbar's open button switches videos at any time.
+Without ffmpeg on the machine, use `uv run --with imageio-ffmpeg` to bring in `imageio-ffmpeg` for that run.
 
 | Argument | Default | Notes |
 | --- | --- | --- |
-| `--video` | None | Load this recording at startup |
-| `--audio` | Extracted | Reuse an extracted 48 kHz mono WAV |
+| `--video` | None | Load this recording at startup; a recording without an audio track uses a same-name `.m4a` or other audio file next to it |
+| `--audio` | Auto | Use this audio: WAV as is, other formats through ffmpeg |
+| `--charts` | Auto | Chart library; looks for `resource/audio/rhythm/charts.json`, then `.build/rhythm-charts/charts.json` in the repository or up to three folders above it |
 | `--ffmpeg` | Auto | Explicit ffmpeg; the lookup order is PATH, `imageio-ffmpeg`, then the portable build under `3rd/` |
-| `--bar` | Auto | Force the bar duration |
+| `--bar` | Auto | Force the detector's bar duration |
 | `--start` | 0.5 s before round 1 | Seek here after loading |
-| `--check` | Off | Analyze and print the L table without a window; requires `--video` |
+| `--check` | Off | Print the chart match, per-round keys and the review list without a window; requires `--video` |
+| `--snapshot` | None | Load, save the window as a PNG and exit, with the game frame blurred |
 
-The first load creates `<video name>_rhythm_debug/` next to the video, with a 48 kHz mono WAV and a 960x540@30 preview proxy. Each frame is sought by timestamp, so long playback does not drift ahead of the timeline.
+The first load creates `<video name>_rhythm_debug/` next to the video, with a 48 kHz mono WAV and a 960-wide 30 fps preview proxy.
 
 ![Debug UI screenshot](../../images/rhythm-audio/debug-ui.png)
 
-*Hard run S2 R02: the L row shows the sixteenth grid and the detected notes.*
+*A game recording at R08 of the hard chart of 星空漫游指北 (same-key pattern XYZZ), with the note at slot 6 selected; the game frame is blurred.*
 
-The timeline only has the L row: PLAY audio is noisy with other players or interference and is not used. `grid phase` shifts the sixteenth grid, and `view rounds` sets how many rounds are visible, with 0 showing all.
+Identification and key choice take four steps:
+
+1. The detector computes the A/W/D template match curves (`key_curves`) and the whoosh curve over the whole audio, then picks notes, with the same templates and parameters as at run time.
+2. Each chart's notes, LISTEN windows and round starts are cross-correlated with the detections on a 5 ms grid; the best-scoring charts that do not overlap win, if they hit at least max(6, half the expected notes) with an F1 of at least 0.5. The chart box can also force one chart.
+3. A least-squares fit on the matched notes and whoosh peaks gives the start and the bar duration; points with residuals above 25 ms are left out.
+4. Each note scores every key by the curve's maximum within ±0.35 of a sixteenth around its grid time; every one-to-one assignment of X/Y/Z to A/W/D is tried and the highest total wins. The margin is the gap between the best and the second-best assignment.
+
+The timeline has three rows:
+
+- Chart: notes in the key chosen for the round (A red, W green, D blue). Filled means detected with that key, a yellow corner means the detector heard another key, pale means not detected but that key scores at least 0.40, and hollow means no evidence. An orange dashed frame with "?", "½" and "•" mark notes to check, half slots and unsaved edits; the dashed boxes in PLAY are where the player presses.
+- Detected: the notes the detector picked; a yellow foot marks one that is not on the chart.
+- Evidence: the A/W/D match curves and the grey whoosh curve.
+
+The review list on the right shows, in time order, the places that need a human check; N and P step through it:
+
+| Kind | Meaning |
+| --- | --- |
+| 待核对 (to check) | A note marked `unsure` in the chart |
+| 半拍 (half) | A note on a half slot (a thirty-second) |
+| 听不到 (inaudible) | Not detected, and all three keys score below 0.30 |
+| 方向 (key) | The detector heard a different key from the one the same-key pattern chose |
+| 多出 (extra) | A detection scoring at least 0.50 in a LISTEN window is not on the chart |
+| 分配 (assignment) | The round's margin is below 0.15 |
+
+Playback follows the sound card's play position. It can slow down to 0.75× or 0.5× (the pitch drops with it) and loop the current round, and it can mix in hit sounds, one pitch per key, at the chart notes and where the player presses. With edit mode on (E), notes can be added, regrouped, marked to check and deleted, and the round's keys are recomputed at once. Ctrl+S saves; the first save keeps the original as `charts.json.bak`, and every save replaces the whole file atomically. The library format, the full interface and the shortcuts are in `tests/rhythm_audio_debug/README.md`.
 
 ## Tests and Validation
 
@@ -203,11 +229,13 @@ uv run --frozen pytest tests/test_rhythm_dsp.py tests/test_rhythm_audio.py tests
 ```
 
 - `test_rhythm_dsp.py`: compares `rhythm_dsp.py` with the scipy reference data, including streaming against whole-signal results, the HPSS median network against `np.median`, and several WAV formats.
-- `test_rhythm_audio.py`: templates, HPSS, NCC, determinism and reset of streaming detection, round strings, song segmentation, the 3-2-1 beat clock and dynamic slot counts.
+- `test_rhythm_audio.py`: templates, HPSS, NCC, the peak position and reuse of the whole-signal match curves (`key_curves`), determinism and reset of streaming detection, round strings, song segmentation, the 3-2-1 beat clock and dynamic slot counts.
 - `test_rhythm_audio_runtime.py`: on a fake capture, the cursor's pre-roll and live reading, the detector thread ending with the session or a failed capture, silence for lost audio, the 3-2-1 timeline, chart windows and the nearest-whoosh anchor, chart windows snapped to the LISTEN start, re-anchoring within 0.3 s, weighted whoosh tempo, and the frame-free phase clock starting at the first valid whoosh.
 - `test_rhythm_vision.py`: vision parsing and scheduling, the audio chart and late notes, audio-only mode, failed-bar replacement, exit when the phase clock stops, canonical-bar scheduling, the banner-delay and per-round press-timing logs, and a whole session on vision when audio is unavailable.
 
 Offline validation on a hard-mode game recording (13 rounds) matched the hand-made chart slot by slot: 13 of 13 rounds and 47 notes.
+
+The pre-encoded charts come from reference recordings of the 8 songs at 3 levels each. On those 24 recordings the debug UI identifies 24 of 24 charts without using the file names, and its per-round keys match the keys noted when the charts were extracted (1153 notes). On another game recording with an easy and a hard run, the keys of all 26 rounds match the hand-made chart.
 
 ## Limitations and Troubleshooting
 
@@ -224,9 +252,10 @@ Offline validation on a hard-mode game recording (13 rounds) matched the hand-ma
 ## Source Index
 
 - `src/maapetit/agent/rhythm_dsp.py`: `BlockCorrelator`, `FirStream`, `Resampler`, `hpss_percussive_range`.
-- `src/maapetit/agent/rhythm_audio.py`: `RhythmAudioDetector`, `analyze`, `build_rounds`.
+- `src/maapetit/agent/rhythm_audio.py`: `RhythmAudioDetector`, `analyze`, `key_curves`, `notes_from_curves`, `build_rounds`.
 - `src/maapetit/agent/rhythm_audio_runtime.py`: `RhythmAudioRuntime`.
 - `src/maapetit/agent/rhythm_vision.py`: `run_rhythm_session`, `RhythmAudioSource`, `sanitize_bar_duration`, `parse_listen_notes`.
 - `src/maapetit/agent/daily/exploration.py`: `_open_rhythm_audio`, `_feature_enabled("MaaPetit_Assist_Rhythm_Audio", True)`.
 - `tasks/Exploration.json`: the `AssistRhythmAudio` option and the `rhythm_assist` settings group.
+- `tests/rhythm_audio_debug/charts.py`: chart library I/O, chart identification and alignment, per-round key choice, review rules.
 - `tests/rhythm_audio_debug/README.md`: full debug UI notes.
