@@ -16,8 +16,9 @@ Pipeline
 - A -136.3 ms: the A template's reference point is about one 16th later than the sound
   (calibrated against a hand-verified chart); W/D need no correction.
 
-The module exposes both an offline analyzer (used by the debug UI) and a streaming
-detector (``feed`` + ``service_pending``) for the agent.
+The module exposes both an offline analyzer (``analyze``, plus ``key_curves`` for the
+per-key scores; used by the debug UI) and a streaming detector (``feed`` +
+``service_pending``) for the agent.
 
 Streaming cost
 --------------
@@ -464,19 +465,38 @@ def beat_from_countdown(audio48: Signal, template_dir: Path) -> tuple[float, flo
     return t3, period
 
 
-def _detect_notes(audio48: Signal, template_dir: Path) -> list[Note]:
+def key_curves(
+    audio48: Signal, template_dir: Path | str = DEFAULT_TEMPLATE_DIR
+) -> dict[str, Signal]:
+    """Score every key template along a 48 kHz recording (offline).
+
+    Each curve is the larger of the raw and the HPSS-percussive band-passed NCC on the
+    22.05 kHz grid: sample ``i`` scores a sound at ``i / SR_HPSS + PRE`` seconds, before
+    the key's ``KEY_TIME_OFFSET``. The offline note detector picks their peaks; the
+    debug UI also reads them between peaks (key scores at chart note times).
+    """
     mono22 = resample_48k_to_22k(audio48)
     ir22 = _bandpass(SR_HPSS)
     raw22 = fir_filter(mono22, ir22)
     perc22 = fir_filter(hpss_percussive_chunked(mono22), ir22)
-    t22 = {}
+    curves: dict[str, Signal] = {}
     for k in KEYS:
         t = _load_template(Path(template_dir) / f"{k.lower()}.npy", TEMPLATE_LEN)
         t = resample_48k_to_22k(t)[:HPSS_TEMPLATE_LEN]
-        t22[k] = t / np.linalg.norm(t)
+        t = t / np.linalg.norm(t)
+        curves[k] = np.maximum(ncc(raw22, t), ncc(perc22, t))
+    return curves
+
+
+def _detect_notes(audio48: Signal, template_dir: Path) -> list[Note]:
+    return notes_from_curves(key_curves(audio48, template_dir))
+
+
+def notes_from_curves(curves: dict[str, Signal]) -> list[Note]:
+    """Turn ``key_curves`` into notes: accepted peaks, one per 90 ms."""
     events: list[Note] = []
     for k in KEYS:
-        curve = np.maximum(ncc(raw22, t22[k]), ncc(perc22, t22[k]))
+        curve = curves[k]
         times = np.arange(len(curve)) / SR_HPSS + PRE
         peaks = find_peaks(curve, RAW_FLOOR, int(0.12 * SR_HPSS))
         for p in peaks:
@@ -656,14 +676,21 @@ def analyze(
     sr: int = SR,
     template_dir: Path | str = DEFAULT_TEMPLATE_DIR,
     bar: float | None = None,
+    curves: dict[str, Signal] | None = None,
 ) -> Analysis:
-    """Analyze a mono recording (offline). ``audio`` is float32/float64 in [-1, 1]."""
+    """Analyze a mono recording (offline). ``audio`` is float32/float64 in [-1, 1].
+
+    ``curves`` reuses ``key_curves`` of the same 48 kHz audio instead of computing
+    them again (the debug UI keeps them).
+    """
     audio = np.asarray(audio, dtype=np.float64)
     if sr != SR:
         audio = _resampler(SR, sr)(audio)
     whooshes = _detect_whooshes(audio, Path(template_dir))
     countdowns = _detect_countdown(audio, Path(template_dir))
-    notes = _detect_notes(audio, Path(template_dir))
+    if curves is None:
+        curves = key_curves(audio, Path(template_dir))
+    notes = notes_from_curves(curves)
     rounds, used_bar = build_rounds(notes, whooshes, bar, countdowns=countdowns)
     return Analysis(
         notes=notes,

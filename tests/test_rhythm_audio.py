@@ -254,6 +254,16 @@ class TestSyntheticEndToEnd(unittest.TestCase):
         self.assertEqual(len(analysis.rounds), 1)
         self.assertEqual(analysis.rounds[0].listen_slots[0], "A")
 
+    def test_key_curves_peak_at_the_sound_and_can_be_reused(self) -> None:
+        sig = _synthetic_stream([("w", 1.0, 0.8)], 3.0)
+        curves = ra.key_curves(sig)
+        self.assertEqual(set(curves), set(ra.KEYS))
+        w = curves["W"]
+        # curve sample i scores a template starting at i, reported at start + PRE
+        self.assertAlmostEqual(int(np.argmax(w)) / ra.SR_HPSS + ra.PRE, 1.0 + ra.PRE, delta=0.002)
+        self.assertGreater(float(w.max()), 0.8)
+        self.assertEqual(ra.analyze(sig, curves=curves).notes, ra.analyze(sig).notes)
+
 
 if __name__ == "__main__":
     unittest.main()
