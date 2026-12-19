@@ -485,6 +485,9 @@ class DebugApp(tk.Tk):
             self.frames = None
         self._set_load_buttons("disabled")
         self.video_path = path
+        # the loop range is a time in the old recording: a new one starts with the loop off
+        self.loop_var.set(False)
+        self._loop = None
         self.recording = None
         self.alignments, self.checks, self.review, self.selection = [], [], [], None
         self.duration = 0.0
