@@ -19,7 +19,7 @@ Auto-Rhythm Challenge reads the host's demonstration from the game audio by defa
 | `src/maapetit/agent/rhythm_audio_runtime.py` | Reads the game audio, pre-roll, detector thread, beat clock and LISTEN/PLAY phase |
 | `src/maapetit/agent/rhythm_vision.py` | `run_rhythm_session` phase machine and key scheduler, the `RhythmAudioSource` interface and audio chart integration |
 | `src/maapetit/agent/daily/exploration.py` | Reads `MaaPetit_Assist_Rhythm_Audio`, starts and stops capture for the process that owns the game window, logs fallbacks |
-| `resource/audio/rhythm/` | `a.npy`, `w.npy`, `d.npy`, `whoosh.npy`, `countdown_beep.npy` |
+| `resource/audio/rhythm/` | `a.npy`, `w.npy`, `d.npy`, `whoosh.npy`, `countdown_beep.npy`, and the 24 pre-encoded charts in `charts.json` |
 | `tests/rhythm_audio_debug/` | Recording-based debug UI: aligns the pre-encoded chart library to a recording, checks each round's key choice and edits the charts |
 | `client/src/components/ResidentAssistModal.tsx` | The Audio recognition switch in the Auto-Rhythm Challenge card |
 

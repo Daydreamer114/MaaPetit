@@ -19,7 +19,7 @@
 | `src/maapetit/agent/rhythm_audio_runtime.py` | 读取游戏音频、预卷、检测线程、拍子时钟与 LISTEN/PLAY 相位 |
 | `src/maapetit/agent/rhythm_vision.py` | `run_rhythm_session` 的相位机与按键调度，`RhythmAudioSource` 接口与音频谱面接入 |
 | `src/maapetit/agent/daily/exploration.py` | 读取 `MaaPetit_Assist_Rhythm_Audio`，按游戏窗口所属进程启动和停止采集，记录降级日志 |
-| `resource/audio/rhythm/` | `a.npy`、`w.npy`、`d.npy`、`whoosh.npy`、`countdown_beep.npy` |
+| `resource/audio/rhythm/` | `a.npy`、`w.npy`、`d.npy`、`whoosh.npy`、`countdown_beep.npy`，以及 24 张预编码谱面 `charts.json` |
 | `tests/rhythm_audio_debug/` | 录屏调试 UI：把预编码谱库对齐到录屏，核对逐轮选键并编辑谱面 |
 | `client/src/components/ResidentAssistModal.tsx` | 「自动节奏挑战」卡片里的「音频识别」开关 |
 

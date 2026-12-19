@@ -1,0 +1,3494 @@
+{
+ "version": 1,
+ "about": "Rhythm-challenge hit charts. A round is a LISTEN bar then a PLAY bar of `bar` seconds. Slot s (sixteenths, may be .5) sounds (s + 4) * bar / 16 after the round's LISTEN whoosh, so slot 0 is the first beat after it; the player repeats it one bar later. Keys are reassigned every round; `pattern` gives which notes share a key. `count_in` = 3-2-1 beeps in beats from the first whoosh.",
+ "charts": [
+  {
+   "song": "星空漫游指北",
+   "level": "easy",
+   "bar": 2.18197,
+   "count_in": [
+    -2.96,
+    -1.97,
+    -0.98
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    }
+   ]
+  },
+  {
+   "song": "星空漫游指北",
+   "level": "normal",
+   "bar": 2.18182,
+   "count_in": [
+    -2.96,
+    -1.98,
+    -0.97
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    }
+   ]
+  },
+  {
+   "song": "星空漫游指北",
+   "level": "hard",
+   "bar": 2.1818,
+   "count_in": [
+    -2.97,
+    -1.95,
+    -0.97
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8
+     ],
+     "pattern": "XYZZ"
+    },
+    {
+     "slots": [
+      4,
+      6,
+      10
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      4,
+      6,
+      10
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      4,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      4,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XXX"
+    }
+   ]
+  },
+  {
+   "song": "没有作业的暑假",
+   "level": "easy",
+   "bar": 2.82363,
+   "count_in": [
+    -0.98,
+    0.02
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      2,
+      6
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      2,
+      6
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      2,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      2,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    }
+   ]
+  },
+  {
+   "song": "没有作业的暑假",
+   "level": "normal",
+   "bar": 2.82362,
+   "count_in": [
+    -0.98,
+    -0.48,
+    0.02
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      2,
+      6
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      6
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      8
+     ],
+     "pattern": "XXYZ"
+    }
+   ]
+  },
+  {
+   "song": "没有作业的暑假",
+   "level": "hard",
+   "bar": 2.82287,
+   "count_in": [
+    -0.99,
+    -0.48,
+    0.02
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4,
+      8,
+      10
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8,
+      10
+     ],
+     "pattern": "XYZY"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      5.5,
+      8
+     ],
+     "pattern": "XXYXX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      5.5,
+      8
+     ],
+     "pattern": "XXYXX"
+    },
+    {
+     "slots": [
+      2,
+      5,
+      8,
+      11
+     ],
+     "pattern": "XXXX"
+    },
+    {
+     "slots": [
+      2,
+      5,
+      8,
+      11
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYZZZ"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XXYXX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XYZZZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XXYXX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      5.5,
+      8
+     ],
+     "pattern": "XYYYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      5.5,
+      8
+     ],
+     "pattern": "XYYYZ"
+    }
+   ]
+  },
+  {
+   "song": "放风进行中",
+   "level": "easy",
+   "bar": 3.2002,
+   "count_in": [
+    -0.96,
+    -0.48,
+    0.01
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    }
+   ]
+  },
+  {
+   "song": "放风进行中",
+   "level": "normal",
+   "bar": 3.19992,
+   "count_in": [
+    -0.98,
+    -0.49,
+    0.02
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6
+     ],
+     "pattern": "XXX"
+    }
+   ]
+  },
+  {
+   "song": "放风进行中",
+   "level": "hard",
+   "bar": 3.2001,
+   "count_in": [
+    -0.96,
+    -0.48,
+    0.01
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      9,
+      10
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      9,
+      10
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XXYXX"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XXYXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      9,
+      10
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      7,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      9,
+      10
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      9,
+      10
+     ],
+     "pattern": "XXYZ"
+    }
+   ]
+  },
+  {
+   "song": "我们为什么不跳个舞？",
+   "level": "easy",
+   "bar": 1.81807,
+   "count_in": [
+    -1.98,
+    -0.95
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    }
+   ]
+  },
+  {
+   "song": "我们为什么不跳个舞？",
+   "level": "normal",
+   "bar": 1.81811,
+   "count_in": [
+    -3.01,
+    -1.96,
+    -0.97
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      2
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      2
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6
+     ],
+     "pattern": "XYX"
+    }
+   ]
+  },
+  {
+   "song": "我们为什么不跳个舞？",
+   "level": "hard",
+   "bar": 1.81818,
+   "count_in": [
+    -1.97,
+    -0.94
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      2,
+      6
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8,
+      10
+     ],
+     "pattern": "XYZZ"
+    },
+    {
+     "slots": [
+      0,
+      3
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      3
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      2,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      2,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8
+     ],
+     "pattern": "XYZZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8
+     ],
+     "pattern": "XYZZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      9
+     ],
+     "pattern": "XYXZ"
+    }
+   ]
+  },
+  {
+   "song": "灵光一现总在下午",
+   "level": "easy",
+   "bar": 2.03385,
+   "count_in": [
+    -1.97,
+    -0.96
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    }
+   ]
+  },
+  {
+   "song": "灵光一现总在下午",
+   "level": "normal",
+   "bar": 2.03395,
+   "count_in": [
+    -2.95,
+    -1.96,
+    -0.96
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      4,
+      6,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      4,
+      6,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    }
+   ]
+  },
+  {
+   "song": "灵光一现总在下午",
+   "level": "hard",
+   "bar": 2.03398,
+   "count_in": [
+    -1.96,
+    -0.94
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XXXY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XXXY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYXZ"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYZZ"
+    },
+    {
+     "slots": [
+      4,
+      6,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      4,
+      6,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8
+     ],
+     "pattern": "XYXZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYZZZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XXXYZ"
+    }
+   ]
+  },
+  {
+   "song": "飞行、公路与探险的艺术",
+   "level": "easy",
+   "bar": 2.82373,
+   "count_in": [
+    -2.99,
+    -1.97,
+    -0.97
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      2
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    }
+   ]
+  },
+  {
+   "song": "飞行、公路与探险的艺术",
+   "level": "normal",
+   "bar": 2.82333,
+   "count_in": [
+    -2.98,
+    -1.99,
+    -0.97
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      8
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      5,
+      7
+     ],
+     "pattern": "XYZZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      5,
+      7
+     ],
+     "pattern": "XXYY"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      8
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      8
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      8
+     ],
+     "pattern": "XXYZ"
+    }
+   ]
+  },
+  {
+   "song": "飞行、公路与探险的艺术",
+   "level": "hard",
+   "bar": 2.82354,
+   "count_in": [
+    -2.98,
+    -1.98,
+    -0.99
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      2,
+      7
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      7
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      5,
+      8
+     ],
+     "pattern": "XYXZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      5,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8,
+      10
+     ],
+     "pattern": "XYZZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      5,
+      8
+     ],
+     "pattern": "XYXZ"
+    },
+    {
+     "slots": [
+      0,
+      5,
+      7,
+      9
+     ],
+     "pattern": "XYZZ"
+    },
+    {
+     "slots": [
+      0,
+      5,
+      7,
+      9
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      10
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      2,
+      6,
+      8,
+      10
+     ],
+     "pattern": "XYZZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      5,
+      8
+     ],
+     "pattern": "XYZY"
+    },
+    {
+     "slots": [
+      0,
+      5,
+      7,
+      9
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      5,
+      8
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      5,
+      7,
+      9
+     ],
+     "pattern": "XYYY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XXYY"
+    }
+   ]
+  },
+  {
+   "song": "走一起去派对",
+   "level": "easy",
+   "bar": 1.93543,
+   "count_in": [
+    -3.0,
+    -1.98
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      4
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      4
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    }
+   ]
+  },
+  {
+   "song": "走一起去派对",
+   "level": "normal",
+   "bar": 1.9355,
+   "count_in": [
+    -2.97,
+    -1.98
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYX"
+    }
+   ]
+  },
+  {
+   "song": "走一起去派对",
+   "level": "hard",
+   "bar": 1.93554,
+   "count_in": [
+    -2.97,
+    -1.98
+   ],
+   "rounds": [
+    {
+     "slots": [
+      2,
+      5,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      2,
+      5,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      7
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      7
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      7
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      7
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      7,
+      9
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      7,
+      9
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      7,
+      9
+     ],
+     "pattern": "XXYXX"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      7,
+      9
+     ],
+     "pattern": "XXYXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      8,
+      10
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      7
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      7
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      7
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      2,
+      4,
+      7
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      7,
+      9
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      7,
+      9
+     ],
+     "pattern": "XXYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XYYYZ"
+    },
+    {
+     "slots": [
+      0,
+      2,
+      4,
+      6,
+      8
+     ],
+     "pattern": "XXYXX"
+    }
+   ]
+  },
+  {
+   "song": "你看窗外阳光正好",
+   "level": "easy",
+   "bar": 1.93545,
+   "count_in": [
+    -1.98,
+    -0.98
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0
+     ],
+     "pattern": "X"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XY"
+    }
+   ]
+  },
+  {
+   "song": "你看窗外阳光正好",
+   "level": "normal",
+   "bar": 1.93546,
+   "count_in": [
+    -1.98
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      4
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      3
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      3
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      3
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      3
+     ],
+     "pattern": "XX"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      4,
+      8
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      4,
+      8,
+      10
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      4,
+      8,
+      10
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      4,
+      8,
+      10
+     ],
+     "pattern": "XYX"
+    },
+    {
+     "slots": [
+      4,
+      8,
+      10
+     ],
+     "pattern": "XYY"
+    }
+   ]
+  },
+  {
+   "song": "你看窗外阳光正好",
+   "level": "hard",
+   "bar": 1.93548,
+   "count_in": [
+    -1.97,
+    -0.98
+   ],
+   "rounds": [
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      6
+     ],
+     "pattern": "XY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      9
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      9
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      9
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      9
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYYX"
+    },
+    {
+     "slots": [
+      0,
+      3,
+      6,
+      8
+     ],
+     "pattern": "XYXY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      6,
+      8
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      7
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      7
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      7
+     ],
+     "pattern": "XYZ"
+    },
+    {
+     "slots": [
+      0,
+      4,
+      7
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      4,
+      7,
+      10
+     ],
+     "pattern": "XXX"
+    },
+    {
+     "slots": [
+      4,
+      7,
+      10
+     ],
+     "pattern": "XXY"
+    },
+    {
+     "slots": [
+      4,
+      7,
+      10
+     ],
+     "pattern": "XYY"
+    },
+    {
+     "slots": [
+      4,
+      7,
+      10
+     ],
+     "pattern": "XYX"
+    }
+   ]
+  }
+ ]
+}
