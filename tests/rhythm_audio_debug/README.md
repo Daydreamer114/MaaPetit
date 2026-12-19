@@ -42,6 +42,8 @@ uv run python -m tests.rhythm_audio_debug --video "path/to/recording.mp4" --star
 | `--check` | 关闭 | 只打印，不开窗口；必须配合 `--video` |
 | `--snapshot` | 无 | 加载后把窗口截成 PNG 并退出，游戏画面模糊处理 |
 
+`--audio`、`--bar`、`--start` 只作用于启动时打开的那段录屏。
+
 录屏没有音轨时（例如音视频分开下载的 mp4），自动改用同目录同名的 `.m4a`、`.aac`、`.mp3`、`.opus`、`.ogg`、`.flac` 或 `.wav`。
 
 ## 谱库
@@ -76,7 +78,7 @@ uv run python -m tests.rhythm_audio_debug --video "path/to/recording.mp4" --star
 
 ## 界面
 
-- 顶栏：打开录屏、打开谱库、保存谱库、编辑谱面开关、谱面选择和识别结果。
+- 顶栏：打开录屏、上一段/下一段（同一文件夹里按文件名顺序）、打开谱库、保存谱库、编辑谱面开关、谱面选择和识别结果。换录屏时谱库保持不变，没保存的修改也还在。
 - 右侧「当前回合」：谱面与轮次、LISTEN 时刻与小节长度、同键 pattern·余量·次选，三行对照（谱面 X/Y/Z、按键、检出）和逐音 A/W/D 得分表。
 - 「选中音符」：点时间轴上的音符查看三键得分和检出；编辑模式下可改组、切换待核对、删除。
 - 「待核对清单」：按时间排列，选中即跳到该轮；N/P 上下切换。
@@ -122,6 +124,7 @@ uv run python -m tests.rhythm_audio_debug --video "path/to/recording.mp4" --star
 | Space | 播放 / 暂停 |
 | ← / → | 上一轮 / 下一轮 |
 | Shift + ← / → | 后退 / 前进 0.1 s |
+| PageUp / PageDown | 上一段 / 下一段录屏 |
 | L | 循环本轮 |
 | N / P | 下一个 / 上一个待核对项 |
 | H | 切换提示音 |

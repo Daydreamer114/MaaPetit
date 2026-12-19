@@ -21,14 +21,16 @@ Command-line parameters (all optional; see ``main``):
     --check         print the chart match, per-round keys and review list; no window
     --snapshot PNG  load, render the window into PNG and exit (game frame blurred)
 
-Keys: Space play/pause · ←/→ previous/next round · Shift+←/→ ∓/± 0.1 s · L loop the
-round · N/P next/previous review item · H hit sounds · 1/2 speed 1×/0.5× · E edit mode
-· (edit) X/Y/Z set class, U toggle unsure, Delete remove · Ctrl+S save the library.
+Keys: Space play/pause · ←/→ previous/next round · Shift+←/→ ∓/± 0.1 s ·
+PageUp/PageDown previous/next recording in the folder · L loop the round ·
+N/P next/previous review item · H hit sounds · 1/2 speed 1×/0.5× · E edit mode ·
+(edit) X/Y/Z set class, U toggle unsure, Delete remove · Ctrl+S save the library.
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
 import queue
 import sys
 import threading
@@ -62,6 +64,7 @@ TITLE = "MaaPetit · 节奏挑战调试"
 AUTO = "自动识别"
 SPEEDS = {"1×": 1.0, "0.75×": 0.75, "0.5×": 0.5}
 HIT_MODES = ("关", "示范", "示范+按键")
+VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".avi", ".webm")
 STATUS_MARK = {"ok": "o", "key": "k", "weak": "~", "miss": "x"}
 LEGEND = ("谱面：实心=检出 · 浅色=分数弱 · 空心=没检出 · 黄角=检出别的键 · 橙框?=待核对 · "
           "½=半拍 · •=未保存 · 虚线=PLAY 按键目标　检出：黄脚=谱上没有　"
@@ -100,6 +103,7 @@ class DebugApp(tk.Tk):
         self.start_time = start
         self.snapshot = snapshot
         self.recording: Recording | None = None
+        self.video_path: Path | None = None   # last recording asked for, loaded or not
         self.library: charts.ChartLibrary | None = None
         self.alignments: list[charts.Alignment] = []
         self.checks: list[charts.RoundCheck] = []
@@ -188,6 +192,12 @@ class DebugApp(tk.Tk):
         self.open_btn = ttk.Button(head, text="打开录屏…", style="Accent.TButton",
                                    command=self._choose_video, takefocus=False)
         self.open_btn.pack(side="left")
+        self.prev_btn = ttk.Button(head, text="◀ 上一段", command=lambda: self._step_video(-1),
+                                   takefocus=False)
+        self.prev_btn.pack(side="left", padx=(6, 0))
+        self.next_btn = ttk.Button(head, text="下一段 ▶", command=lambda: self._step_video(1),
+                                   takefocus=False)
+        self.next_btn.pack(side="left", padx=(6, 0))
         ttk.Button(head, text="打开谱库…", command=self._choose_charts,
                    takefocus=False).pack(side="left", padx=(6, 0))
         self.save_btn = ttk.Button(head, text="保存谱库", command=self._save_charts,
@@ -412,12 +422,53 @@ class DebugApp(tk.Tk):
 
     # --------------------------------------------------------------------- load
     def _choose_video(self) -> None:
+        options = {}
+        if self.video_path is not None and self.video_path.parent.is_dir():
+            options["initialdir"] = str(self.video_path.parent)
         path = filedialog.askopenfilename(
             title="选择录屏",
-            filetypes=[("Video", "*.mp4 *.mkv *.mov *.avi *.webm"), ("All", "*.*")],
+            filetypes=[("Video", " ".join(f"*{ext}" for ext in VIDEO_EXTS)), ("All", "*.*")],
+            **options,
         )
         if path:
-            self._start_load(Path(path))
+            self._load_other(Path(path))
+
+    def _step_video(self, step: int) -> None:
+        """Open the previous/next recording in the current one's folder, by file name."""
+        if self.loading:
+            return
+        current = self.video_path
+        if current is None:
+            self._choose_video()
+            return
+        try:
+            videos = sorted((p for p in current.parent.iterdir()
+                             if p.is_file() and p.suffix.lower() in VIDEO_EXTS),
+                            key=lambda p: p.name.lower())
+        except OSError as exc:
+            self._flash(f"读不了录屏所在的文件夹：{exc}")
+            return
+        names = [p.name.lower() for p in videos]
+        here = current.name.lower()
+        if here in names:
+            j = names.index(here) + step
+        else:  # the current file is gone: step from where it would sort
+            j = bisect.bisect_left(names, here) + min(step, 0)
+        if not 0 <= j < len(videos):
+            self._flash("已经是文件夹里的第一段" if step < 0 else "已经是文件夹里的最后一段", 2500)
+            return
+        self._load_other(videos[j])
+
+    def _load_other(self, path: Path) -> None:
+        """Load a recording picked in the UI: --audio, --bar and --start were for the first one."""
+        self.audio_path = None
+        self.bar = None
+        self.start_time = None
+        self._start_load(path)
+
+    def _set_load_buttons(self, state: str) -> None:
+        for button in (self.open_btn, self.prev_btn, self.next_btn):
+            button.configure(state=state)
 
     def _start_load(self, path: Path) -> None:
         if self.loading:
@@ -430,7 +481,8 @@ class DebugApp(tk.Tk):
         if self.frames is not None:
             self.frames.close()
             self.frames = None
-        self.open_btn.configure(state="disabled")
+        self._set_load_buttons("disabled")
+        self.video_path = path
         self.recording = None
         self.alignments, self.checks, self.review, self.selection = [], [], [], None
         self.duration = 0.0
@@ -491,7 +543,7 @@ class DebugApp(tk.Tk):
 
     def _load_failed(self) -> None:
         self.loading = False
-        self.open_btn.configure(state="normal")
+        self._set_load_buttons("normal")
         self.progress.pack_forget()
         self._show_placeholder("加载失败，点击重新选择", "详情见下方状态栏")
 
@@ -518,7 +570,7 @@ class DebugApp(tk.Tk):
         )
         self.progress.pack_forget()
         self.loading = False
-        self.open_btn.configure(state="normal")
+        self._set_load_buttons("normal")
         self._update_title()
         if self.start_time is not None:
             start = self.start_time
@@ -1044,6 +1096,8 @@ class DebugApp(tk.Tk):
                 self._seek_user(self.time + 0.1 * step)
             else:
                 self._step_round(step)
+        elif key in ("Prior", "Next"):  # PageUp / PageDown
+            self._step_video(-1 if key == "Prior" else 1)
         elif ctrl and lower == "s":
             self._save_charts()
         elif ctrl:
