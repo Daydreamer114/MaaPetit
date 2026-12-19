@@ -23,7 +23,8 @@ Command-line parameters (all optional; see ``main``):
 
 Keys: Space play/pause · ←/→ previous/next round · Shift+←/→ ∓/± 0.1 s ·
 PageUp/PageDown previous/next recording in the folder · L loop the round ·
-N/P next/previous review item · H hit sounds · 1/2 speed 1×/0.5× · E edit mode ·
+N/P next/previous review item · H hit sounds · [/] slower/faster (0.5× to 2×) ·
+1/2 speed 1×/0.5× · E edit mode ·
 (edit) X/Y/Z set class, U toggle unsure, Delete remove · Ctrl+S save the library.
 """
 
@@ -62,7 +63,8 @@ FONT_B = ("Microsoft YaHei UI", 9, "bold")
 MONO = ("Consolas", 9)
 TITLE = "MaaPetit · 节奏挑战调试"
 AUTO = "自动识别"
-SPEEDS = {"1×": 1.0, "0.75×": 0.75, "0.5×": 0.5}
+# faster or slower playback plays the same samples at another rate, so the pitch follows
+SPEEDS = {"0.5×": 0.5, "0.75×": 0.75, "1×": 1.0, "1.5×": 1.5, "2×": 2.0}
 HIT_MODES = ("关", "示范", "示范+按键")
 VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".avi", ".webm")
 STATUS_MARK = {"ok": "o", "key": "k", "weak": "~", "miss": "x"}
@@ -243,7 +245,7 @@ class DebugApp(tk.Tk):
         self.slider.pack(side="left", fill="x", expand=True, padx=10)
         self.time_label = ttk.Label(transport, text="00:00.00 / 00:00.00", font=MONO)
         self.time_label.pack(side="left", padx=(0, 10))
-        ttk.Label(transport, text="速度").pack(side="left")
+        ttk.Label(transport, text="速度 [ ]").pack(side="left")
         self.speed_var = tk.StringVar(value="1×")
         box = ttk.Combobox(transport, textvariable=self.speed_var, values=list(SPEEDS),
                            state="readonly", width=6, takefocus=False)
@@ -1034,6 +1036,16 @@ class DebugApp(tk.Tk):
         if self.playing:
             self._restart_playback()
 
+    def _step_speed(self, step: int) -> None:
+        names = list(SPEEDS)
+        here = self.speed_var.get()
+        i = names.index(here) if here in names else names.index("1×")
+        j = min(max(i + step, 0), len(names) - 1)
+        if j != i:
+            self.speed_var.set(names[j])
+            self._on_speed()
+        self._flash(f"速度：{names[j]}", 1500)
+
     def _on_hits(self) -> None:
         self.focus_set()
         if self.playing:
@@ -1119,6 +1131,8 @@ class DebugApp(tk.Tk):
         elif key in ("1", "2"):
             self.speed_var.set("1×" if key == "1" else "0.5×")
             self._on_speed()
+        elif key in ("bracketleft", "bracketright"):
+            self._step_speed(-1 if key == "bracketleft" else 1)
         elif lower in ("x", "y", "z"):
             self._set_class(lower.upper())
         elif lower == "u":

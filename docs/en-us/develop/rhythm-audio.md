@@ -220,7 +220,7 @@ The review list on the right shows, in time order, the places that need a human 
 | 多出 (extra) | A detection scoring at least 0.50 in a LISTEN window is not on the chart |
 | 分配 (assignment) | The round's margin is below 0.15 |
 
-Playback follows the sound card's play position. It can slow down to 0.75× or 0.5× (the pitch drops with it) and loop the current round, and it can mix in hit sounds, one pitch per key, at the chart notes and where the player presses. With edit mode on (E), notes can be added, regrouped, marked to check and deleted, and the round's keys are recomputed at once. Ctrl+S saves; the first save keeps the original as `charts.json.bak`, and every save replaces the whole file atomically. The library format, the full interface and the shortcuts are in `tests/rhythm_audio_debug/README.md`.
+Playback follows the sound card's play position. It can play from 0.5× to 2× (the pitch follows the speed) and loop the current round, and it can mix in hit sounds, one pitch per key, at the chart notes and where the player presses. With edit mode on (E), notes can be added, regrouped, marked to check and deleted, and the round's keys are recomputed at once. Ctrl+S saves; the first save keeps the original as `charts.json.bak`, and every save replaces the whole file atomically. The library format, the full interface and the shortcuts are in `tests/rhythm_audio_debug/README.md`.
 
 ## Tests and Validation
 

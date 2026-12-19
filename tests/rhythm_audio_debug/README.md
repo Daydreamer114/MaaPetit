@@ -103,7 +103,7 @@ uv run python -m tests.rhythm_audio_debug --video "path/to/recording.mp4" --star
 ## 播放
 
 - 进度条和时间轴跟随声卡的播放位置。
-- 速度 1×、0.75×、0.5×；降速时音调随之降低。
+- 速度 0.5×、0.75×、1×、1.5×、2×；变速时音调跟着升降。
 - 提示音：「示范」在谱面音符处叠加提示音，「示范+按键」再加上玩家应按的位置；A、W、D 三种音高不同。
 - 循环本轮：反复播放当前回合的 LISTEN 和 PLAY。
 
@@ -128,6 +128,7 @@ uv run python -m tests.rhythm_audio_debug --video "path/to/recording.mp4" --star
 | L | 循环本轮 |
 | N / P | 下一个 / 上一个待核对项 |
 | H | 切换提示音 |
+| [ / ] | 减速 / 加速（0.5× 到 2×） |
 | 1 / 2 | 1× / 0.5× 速度 |
 | E | 编辑谱面开关 |
 | X / Y / Z | 改组（编辑模式） |
