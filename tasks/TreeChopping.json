@@ -47,7 +47,8 @@
             "TreeChopping_LineWalk",
             "TreeChopping_ChopHold",
             "TreeChopping_AutoPickup",
-            "TreeChopping_AutoEat"
+            "TreeChopping_AutoEat",
+            "TreeChopping_PickupReturn"
           ],
           "pipeline_override": {
             "MaaPetit_TreeChopping": {
@@ -64,7 +65,8 @@
             "TreeChopping_LowAnglePitchUp",
             "TreeChopping_ChopHold",
             "TreeChopping_AutoPickup",
-            "TreeChopping_AutoEat"
+            "TreeChopping_AutoEat",
+            "TreeChopping_PickupReturn"
           ],
           "pipeline_override": {
             "MaaPetit_TreeChopping": {
@@ -320,6 +322,36 @@
             "MaaPetit_TreeChopping": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "TreeChopping_PickupReturn": {
+      "type": "switch",
+      "label": "$option.TreeChopping_PickupReturn.label",
+      "description": "$option.TreeChopping_PickupReturn.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_TreeChopping": {
+              "custom_action_param": {
+                "pickup_return": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_TreeChopping": {
+              "custom_action_param": {
+                "pickup_return": false
               }
             }
           }

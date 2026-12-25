@@ -6,6 +6,8 @@ At the end of each walking step, the task checks for the plain `[F] Pick Up` pro
 
 Turning off **Auto Pickup** disables both types of pickup. You can then use Planet Construction to collect drops in bulk. Map selection always picks up wood and verifies receipts, so both switches are hidden on that route.
 
+For another round of pickup once the chopping is done, enable **Go Back for Drops After Chopping**, the last option of the white-line and low-angle backward routes; see [Going Back for Drops](#going-back-for-drops). It also works with **Auto Pickup** off.
+
 ## Interval notifications
 
 See [Notifications and Troubleshooting](../notifications.md) for setup. Enable external notifications and configure a channel. Turn on interval notifications in the advanced options of each task. The switch is off by default. The default interval is 30 minutes. Enter a whole number from 1 to 9999. Invalid values pause the timer. In notification settings, use **Open task** beside the numbered task to distinguish identical names.
@@ -194,7 +196,24 @@ White furniture such as loungers is mistaken for the white line at night. Keep f
 
 While running, the task switches to the top-down view and walks along the line. At each chopping spot it steps up, chops, picks up the logs, and moves on; chopped spots are never chopped twice. The camera turns with the line at each corner.
 
-The task stops when it reaches the end of the line, when the game reports multiplayer vitality is used up, when Strength runs out and there is no food to eat, when it walks 100 steps in a row without chopping a tree (usually because it left the route or the road is a closed loop), or when you click **Stop Tasks** (or press `F11`).
+The task stops when it reaches the end of the line (with [Going Back for Drops](#going-back-for-drops) on, once it is back at the other end), when the game reports multiplayer vitality is used up, when Strength runs out and there is no food to eat, when it walks 100 steps in a row without chopping a tree (usually because it left the route or the road is a closed loop), or when you click **Stop Tasks** (or press `F11`).
+
+## Going Back for Drops
+
+**Go Back for Drops After Chopping** is off by default. With it on, the task is not finished yet at the end of the route: the character walks back along the white line in your walking mode and picks up what still lies beside the road:
+
+| Walking mode while chopping | On the way back |
+| --- | --- |
+| Facing forward (`W`) | The camera turns 180°, then `W` again |
+| Sideways (`D` or `A`) | The camera stays put, the opposite key walks back |
+| Low-angle backward (`S`) | The camera turns 180°, then backwards with `S` again |
+
+- After every step the task checks for the plain `[F] Pick Up` prompt. When it shows, the task holds `F`, returns to the line and walks on. It neither chops nor eats on the way back.
+- Holding `F` picks up everything in the 3×3 tiles around the drop. When walking forward or backward, if that drop lay to one side of the path, the task waits a little longer (less than a second) to see whether there is another one on the other side, then walks on.
+- There is no step limit: the task finishes at the other end of the white line. A run that was stopped and started again halfway walks the whole line back too. It stops early only when it loses the line or stays blocked.
+- It only goes back after chopping to the end of the route; 32 tiles without any chopping spot in sideways mode count as the end. It does not go back when the run ends because Strength or multiplayer vitality ran out, the line was lost, 100 steps went by without chopping, or you stopped it.
+- A drop that cannot be picked up, for example because the bag is full, is skipped after a few tries.
+- The blind route and map selection do not have this switch.
 
 ## Options
 
@@ -207,6 +226,7 @@ The task stops when it reaches the end of the line, when the game reports multip
 | **Auto Pickup** | `On` | Checks for a pickup prompt before holding the interact key after each tree. |
 | **Pick Up Along the Way** | `Off` | Available under **Auto Pickup**. Responds only to the plain pick-up prompt while travelling. Skips snowballs, harvesting and chests. |
 | **Auto-Eat Food at 0 Strength** | `On` | Presses `Z` to eat quick-bar food when out of Strength, then finishes the remaining swing time; stops safely when no food is left. |
+| **Go Back for Drops After Chopping** | `Off` | At the end of the route, walks back along the white line in the same walking mode and picks up drops on the way; see [Going Back for Drops](#going-back-for-drops). Shown on the white-line and low-angle backward routes only. |
 
 ### Setting the Daylight Hours
 
@@ -227,7 +247,7 @@ The white line and the sand tiles change color with the game's light: more orang
 | Crowns hide the chopping spots ahead, trees one tile apart are missed | With every tree on one side of the road and at least 5 empty tiles between two rows of trees, set **Walking Mode** to Sideways; see [All Trees on One Side: Sideways](#all-trees-on-one-side-sideways). |
 | Sideways mode says no horizontal road was found under the feet (脚下没认出横着的路) | Stand on the white line at the start, turn the camera so the trees are at the top of the screen (or the line runs up the screen), and check that **Walking Mode** names the side the trees are on. |
 | A tree is not chopped | Check that its chopping spot is flush against the road, is not too close to a corner, and has at least one empty tile between it and the previous spot on the same side. |
-| Logs are not all picked up | Place shrubs or dig a water channel on the three tiles behind the tree, see [Shrubs Behind Trees](#shrubs-behind-trees). |
+| Logs are not all picked up | Place shrubs or dig a water channel on the three tiles behind the tree, see [Shrubs Behind Trees](#shrubs-behind-trees). You can also turn on [Going Back for Drops](#going-back-for-drops) to collect them after the chopping. |
 | Trees are missed in the evening or at night | Check that **In-game Daylight** matches the Weather Clock setting in the game; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | The character leaves before the tree falls, or keeps swinging after it is down | Raise or lower **Swing Hold Time**. |
 | Missed chops, wrong turns and similar problems | Turn on **Developer Mode** under **Settings → Developer Tools** and run again (each step's view is saved), then pack the logs with **Settings → Data & Privacy → Export Logs** and send them in. |

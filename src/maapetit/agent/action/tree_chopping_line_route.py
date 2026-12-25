@@ -24,6 +24,7 @@ from maapetit.agent.stamina import FoodVision
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
 from maapetit.agent.navigation.line_route import (
+    CRUISE_STEP_S,
     LineRouteNavigator,
     landmark_progress as _landmark_progress,
     light_zh as _light_zh,
@@ -52,6 +53,7 @@ from maapetit.agent.tree_chopping.line import (
     set_tile_segmenter,
 )
 from maapetit.agent.tree_chopping.vision import (
+    GRID_STEP_Y,
     PLAYER_TILE_CENTER_XY,
     ForwardChopTile,
     TreeChoppingVision,
@@ -425,6 +427,7 @@ def run_line_route(
     chop_hold_s: float = 0.0,
     pickup_hold_s: float | None = tc.DEFAULT_PICKUP_HOLD_S,
     pickup_on_move: bool = False,
+    pickup_return: bool = False,
     walk_step_s: float = tc.DEFAULT_WALK_STEP_S,
     auto_eat: bool = True,
     align_camera: bool = True,
@@ -442,6 +445,7 @@ def run_line_route(
 ) -> TreeChoppingResult:
     """Follow the white line from the start tile to the road's end, chopping beside every task tile once.
 
+    `pickup_return`: at the road's end turn round and walk the line back, picking up what lies beside it.
     `sunrise_h` / `sunset_h`: the player's in-game daylight setting (气象钟 → 日照, server time).
     """
     f_vision = (
@@ -451,7 +455,7 @@ def run_line_route(
     )
     scale_fn = lambda: getattr(runtime, "capture_horizontal_scale", 1.0)  # noqa: E731
     p_detector = pickup_detector
-    if p_detector is None and pickup_hold_s is not None:
+    if p_detector is None and (pickup_hold_s is not None or pickup_return):
         p_detector = PickupDetector(horizontal_scale_fn=scale_fn)
     d_detector = (
         DialogueDetector(
@@ -587,6 +591,8 @@ def run_line_route(
         tree_cap = max(0, int(max_trees))
         step_budget = max(1, int(max_steps_without_tree))
         last_tree_step = 0  # `nav.grid_steps` when the last tree came down: the step budget counts from there.
+        # The way back needs the camera turned round at the road's end.
+        back = tc.PickupReturn(runtime, adapter, p_detector, enabled=pickup_return and align_camera)
 
         def _finish_tree(outcome: str) -> TreeChoppingResult | None:
             if outcome == "vitality_exhausted":
@@ -597,7 +603,7 @@ def run_line_route(
                 return TreeChoppingResult(True, trees_chopped, nav.grid_steps, food_eaten, "max_trees_reached")
             return None
 
-        while nav.grid_steps - last_tree_step < step_budget and not runtime.stopped:
+        while (back.active or nav.grid_steps - last_tree_step < step_budget) and not runtime.stopped:
             t_loop = time.perf_counter()
             probe, chain_before, light = nav.consume_step_context()
             frame = runtime.capture()
@@ -631,17 +637,25 @@ def run_line_route(
                 runtime.log(f"检测到「联机生机值已耗尽」提示，自动砍树安全停止（共完成 {trees_chopped} 处砍树点）。")
                 return TreeChoppingResult(True, trees_chopped, nav.grid_steps, food_eaten, "vitality_exhausted")
 
-            ok_stam, eaten_now, frame = tc._ensure_stamina(
-                runtime, adapter, vision, f_vision, frame, auto_eat=auto_eat, dialogue_detector=d_detector
-            )
-            food_eaten += eaten_now
-            if not ok_stam:
-                return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, nav.grid_steps, food_eaten)
-            if frame is None:
-                continue
+            if back.active:  # Nothing is chopped on the way back: no stamina needed.
+                if back.pick(frame, nav.pending_progress_px / GRID_STEP_Y):
+                    nav.return_from_detour(runtime, adapter, first_turn_s=tc.REVERSE_TURN_S, log_tag="拾取后")
+                    continue
+                if back.blocked:
+                    runtime.log(back.blocked_zh(trees_chopped))
+                    return TreeChoppingResult(False, trees_chopped, nav.grid_steps, food_eaten, "blocked")
+            else:
+                ok_stam, eaten_now, frame = tc._ensure_stamina(
+                    runtime, adapter, vision, f_vision, frame, auto_eat=auto_eat, dialogue_detector=d_detector
+                )
+                food_eaten += eaten_now
+                if not ok_stam:
+                    return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, nav.grid_steps, food_eaten)
+                if frame is None:
+                    continue
 
-            if pickup_on_move and chain_before and not eaten_now:
-                tc.pickup_on_walk_frame(runtime, adapter, p_detector, frame)
+                if pickup_on_move and chain_before and not eaten_now:
+                    tc.pickup_on_walk_frame(runtime, adapter, p_detector, frame)
 
             state = nav.observe_frame(
                 runtime,
@@ -656,10 +670,11 @@ def run_line_route(
             view = state.view
 
             rail_followed = 0.0
+            tiles = [] if back.active else list(view.tiles)
             if state.rail_shift is not None:
-                if tc._follow_road_shift(memories, list(view.tiles), state.progress_px, state.rail_shift):
+                if tc._follow_road_shift(memories, tiles, state.progress_px, state.rail_shift):
                     rail_followed = state.rail_shift
-            fresh_tiles = tc._track_chop_memories(memories, list(view.tiles), state.progress_px)
+            fresh_tiles = tc._track_chop_memories(memories, tiles, state.progress_px)
             _track_seen_tiles(seen_tiles, fresh_tiles, state.progress_px, memories)
             leg_pos_px = float(leg_pos_px + state.progress_px)
 
@@ -692,7 +707,7 @@ def run_line_route(
                     priority=True,
                 )
                 runtime.log(
-                    f"看不到脚下的白线，自动砍树停止（共完成 {trees_chopped} 处砍树点）。"
+                    f"{'回头拾取时' if back.active else ''}看不到脚下的白线，自动砍树停止（共完成 {trees_chopped} 处砍树点）。"
                     "请检查白线是否连续、有没有被物件挡住。"
                 )
                 return TreeChoppingResult(False, trees_chopped, nav.grid_steps, food_eaten, "line_lost")
@@ -876,8 +891,11 @@ def run_line_route(
                 state,
                 align_camera=align_camera,
                 walk_step_s=walk_step_s,
+                # On the way back no long strides: look for drops after every step.
+                max_step_s=walk_step_s if back.active else CRUISE_STEP_S,
                 extra_targets=extra_targets,
-                loop_at_end=False,
+                # Turn round once at the road's end; again only if that turn did not bring the line up ahead.
+                loop_at_end=back.pending or (back.active and nav.consecutive_turnarounds > 0),
             )
             if adv.kind == "jog":
                 tc._shift_chop_memories(memories, adv.lateral_shift_px)
@@ -888,6 +906,18 @@ def run_line_route(
             if adv.kind in ("turned_corner", "peek_turned"):
                 tc._rotate_chop_memories(memories, adv.quarter_turns)
                 _rotate_seen_tiles(seen_tiles, adv.quarter_turns)
+                tc._shift_chop_memories(memories, adv.lateral_shift_px)
+                tc._shift_chop_memories(seen_tiles, adv.lateral_shift_px)
+                leg_pos_px = 0.0
+                behind_cleared = {"west": -1e9, "east": -1e9}
+                continue
+            if adv.kind in ("turned_around", "route_end"):
+                tc._save_trace_snapshot("03_route_end", frame)
+                runtime.log(f"终点判定：{_view_log(view)}", detail=True)
+            if adv.kind == "turned_around":
+                back.begin(trees_chopped)
+                memories.clear()
+                seen_tiles.clear()
                 leg_pos_px = 0.0
                 behind_cleared = {"west": -1e9, "east": -1e9}
                 continue
@@ -895,9 +925,11 @@ def run_line_route(
                 runtime.log("白线在此转弯，但未开启自动转镜头，自动砍树停止。")
                 return TreeChoppingResult(False, trees_chopped, nav.grid_steps, food_eaten, "corner_needs_camera")
             if adv.kind == "route_end":
-                tc._save_trace_snapshot("03_route_end", frame)
-                runtime.log(f"终点判定：{_view_log(view)}", detail=True)
-                runtime.log(f"已沿白线走到路线终点，自动砍树完成（共完成 {trees_chopped} 处砍树点）。")
+                runtime.log(
+                    back.done_zh(trees_chopped)
+                    if back.active
+                    else f"已沿白线走到路线终点，自动砍树完成（共完成 {trees_chopped} 处砍树点）。"
+                )
                 return TreeChoppingResult(True, trees_chopped, nav.grid_steps, food_eaten, "route_end")
 
         if runtime.stopped:

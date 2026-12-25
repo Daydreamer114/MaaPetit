@@ -40,6 +40,9 @@ RAIL_CENTER_HALF_W: int = 210  # Horizontal search half-width around x=640 for t
 RAIL_BOTTOM_CONTINUE_Y: int = 678
 RAIL_BOTTOM_MIN_PX: int = 140
 RAIL_MIN_FIT_ROWS: int = 10
+LINE_MIN_PX: int = 120  # Less white than this in the ROI is no line.
+OWN_LINE_MAX_DX: int = 200  # The walked line comes this close to the feet; rows of trees are further apart.
+OWN_LINE_BRIDGE_PX: int = 41  # Gaps up to this wide (a log or a flower on the line) do not cut it in two.
 
 # 90-degree corner branch detection inside under-feet ROI (`y in [520, 720]`):
 CORNER_ROI_Y_MIN: int = 520
@@ -97,16 +100,48 @@ class LowAngleRouteView:
     under_feet_line_px: int
     under_feet_soil_px: int
     line_y_bounds: tuple[int, int] | None
+    line_x: float | None = None  # `x` of the nearest line, also where `rail_x` is not to be had: between two rows.
+    line_ends: bool = False  # `dead_end_likely` without its least amount of line: right before the end hardly any shows.
+    past_corner: bool = False  # The line shows on both sides: the feet are beside the leg that led to a corner.
 
     @property
     def has_line(self) -> bool:
-        return self.rail_x is not None or self.branch_side is not None or self.under_feet_line_px >= 120
+        return self.rail_x is not None or self.branch_side is not None or self.under_feet_line_px >= LINE_MIN_PX
+
+    @property
+    def at_corner(self) -> bool:
+        """The line goes on to the side only: the camera is turned from here."""
+        return self.branch_side is not None and not self.bottom_continues
+
+    @property
+    def line_below_feet(self) -> bool:
+        """Enough of the line lies below the feet to still show once the character stands on it."""
+        return self.line_y_bounds is not None and self.line_y_bounds[1] >= RAIL_FIT_Y_MIN + RAIL_MIN_FIT_ROWS
 
 
 def _normalize_720p(frame: Frame) -> Frame:
     if frame.shape[0] == LOWANGLE_CANON_H and frame.shape[1] == LOWANGLE_CANON_W:
         return frame
     return cv2.resize(frame, (LOWANGLE_CANON_W, LOWANGLE_CANON_H), interpolation=cv2.INTER_AREA)
+
+
+def _own_line(wl_bin: Frame) -> Frame:
+    """The white line without the parts that neither come near the feet nor join on to one that does.
+
+    The ROI is wide enough to show the row next to this one. Its line would pass for a corner where this one ends, and
+    make up for the real branch on the other side at a corner.
+    """
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (OWN_LINE_BRIDGE_PX, 5))
+    count, labels = cv2.connectedComponents(cv2.morphologyEx(wl_bin, cv2.MORPH_CLOSE, kernel))
+    x = int(LOWANGLE_FEET_X)
+    near = np.zeros(count, np.uint8)
+    near[labels[:, x - OWN_LINE_MAX_DX : x + OWN_LINE_MAX_DX]] = 1
+    return wl_bin * near[labels]
+
+
+def _nearest_line_x(wl_bin: Frame) -> float | None:
+    cols = np.flatnonzero(np.count_nonzero(wl_bin, axis=0) >= RAIL_MIN_FIT_ROWS)
+    return float(cols[np.argmin(np.abs(cols - LOWANGLE_FEET_X))]) if cols.size else None
 
 
 def _fit_straight_rail(wl_bin: Frame) -> tuple[float | None, float, bool]:
@@ -157,29 +192,36 @@ def _fit_straight_rail(wl_bin: Frame) -> tuple[float | None, float, bool]:
     return (float(intercept), angle_deg, bottom_continues)
 
 
-def _detect_corner_branch(wl_bin: Frame) -> tuple[BranchSide | None, float | None, int]:
-    """Detect a clear left/right 90-deg corner branch inside the under-feet ROI (`y in [520, 720]`)."""
+def _detect_corner_branch(wl_bin: Frame) -> tuple[BranchSide | None, float | None, int, bool]:
+    """Detect a clear left/right 90-deg corner branch inside the under-feet ROI (`y in [520, 720]`).
+
+    The last value: the line shows on both sides, so the feet are past the corner, beside the leg that led there.
+    """
     band = wl_bin[CORNER_ROI_Y_MIN:, :]
     ys, xs = np.nonzero(band)
     if xs.size < 120:
-        return (None, None, 0)
+        return (None, None, 0, False)
 
     span_x = int(xs.max() - xs.min())
     if span_x < CORNER_MIN_SPAN_X:
-        return (None, None, 0)
+        return (None, None, 0, False)
 
     left_mask = band[:, :CORNER_LEFT_X_MAX]
     right_mask = band[:, CORNER_RIGHT_X_MIN:]
     left_px = int(np.count_nonzero(left_mask))
     right_px = int(np.count_nonzero(right_mask))
+    # How far the line runs to either side, in columns: past a corner (a drop led there) the leg just walked shows on
+    # the other side. It runs up the screen: many pixels, but few columns.
+    left_w, right_w = (int(np.count_nonzero(np.count_nonzero(m, axis=0) >= 3)) for m in (left_mask, right_mask))
+    both = min(left_w, right_w) >= RAIL_MIN_FIT_ROWS and max(left_px, right_px) >= CORNER_MIN_BRANCH_PX
 
-    if right_px >= CORNER_MIN_BRANCH_PX and right_px >= left_px * CORNER_DOMINANCE_RATIO:
+    if right_px >= CORNER_MIN_BRANCH_PX and right_w >= left_w * CORNER_DOMINANCE_RATIO:
         rys, _ = np.nonzero(right_mask)
-        return ("right", float(CORNER_ROI_Y_MIN) + float(np.median(rys)), right_px)
-    if left_px >= CORNER_MIN_BRANCH_PX and left_px >= right_px * CORNER_DOMINANCE_RATIO:
+        return ("right", float(CORNER_ROI_Y_MIN) + float(np.median(rys)), right_px, both)
+    if left_px >= CORNER_MIN_BRANCH_PX and left_w >= right_w * CORNER_DOMINANCE_RATIO:
         lys, _ = np.nonzero(left_mask)
-        return ("left", float(CORNER_ROI_Y_MIN) + float(np.median(lys)), left_px)
-    return (None, None, 0)
+        return ("left", float(CORNER_ROI_Y_MIN) + float(np.median(lys)), left_px, both)
+    return (None, None, 0, both)
 
 
 def _merge_same_row_tile_fragments(tiles: list[LowAngleChopTile], ref_x: float) -> list[LowAngleChopTile]:
@@ -265,7 +307,7 @@ def analyze_low_angle_masks(
     chop_tile_mask: Frame,
 ) -> LowAngleRouteView:
     """Analyze normalized 1280x720 under-feet segmentation masks into structured navigation state."""
-    wl_bin = (white_line_mask > 0).astype(np.uint8)
+    wl_bin = _own_line((white_line_mask > 0).astype(np.uint8))
     so_bin = (soil_mask > 0).astype(np.uint8)
     ch_bin = (chop_tile_mask > 0).astype(np.uint8)
 
@@ -275,7 +317,7 @@ def analyze_low_angle_masks(
     y_bounds = (int(ys.min()), int(ys.max())) if ys.size > 0 else None
 
     rail_x, rail_angle_deg, bottom_continues = _fit_straight_rail(wl_bin)
-    branch_side, branch_y, branch_px = _detect_corner_branch(wl_bin)
+    branch_side, branch_y, branch_px, past_corner = _detect_corner_branch(wl_bin)
     tiles = _extract_chop_tiles(ch_bin, rail_x)
 
     # Dead-end heuristic: a clear road exists near feet, does NOT reach bottom edge,
@@ -283,14 +325,14 @@ def analyze_low_angle_masks(
     bottom_soil_px = int(
         np.count_nonzero(so_bin[RAIL_BOTTOM_CONTINUE_Y:, int(LOWANGLE_FEET_X) - 140 : int(LOWANGLE_FEET_X) + 140])
     )
-    dead_end_likely = (
-        wl_px >= 140
-        and not bottom_continues
+    line_ends = (
+        not bottom_continues
         and branch_side is None
         and bottom_soil_px < 180
         and y_bounds is not None
         and y_bounds[1] < 692
     )
+    dead_end_likely = wl_px >= 140 and line_ends
 
     return LowAngleRouteView(
         rail_x=rail_x,
@@ -304,6 +346,9 @@ def analyze_low_angle_masks(
         under_feet_line_px=wl_px,
         under_feet_soil_px=so_px,
         line_y_bounds=y_bounds,
+        line_x=_nearest_line_x(wl_bin) if wl_px >= LINE_MIN_PX else None,
+        line_ends=line_ends,
+        past_corner=past_corner,
     )
 
 

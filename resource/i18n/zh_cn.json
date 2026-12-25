@@ -663,6 +663,8 @@
   "option.TreeChopping_AutoPickup.description": "默认开启。关闭后只砍树，跳过逐棵拾取。砍完后可在「星球建设」中自行批量拾取。",
   "option.TreeChopping_PickupOnMove.label": "随手拾取",
   "option.TreeChopping_PickupOnMove.description": "赶路时识别到普通「拾取」提示就长按交互键，不改变原路线。跳过「拾取雪球」、采摘和开箱。默认关闭。",
+  "option.TreeChopping_PickupReturn.label": "完成砍树后，回头拾取掉落物",
+  "option.TreeChopping_PickupReturn.description": "砍到路线终点后，按当前走法沿白线往回走，每走一步识别到普通「拾取」提示就长按交互键，走到白线另一头结束。没有步数上限，关闭「自动拾取」也能用。默认关闭。",
   "option.TreeChopping_AutoEat.description": "循迹与挥斧前检查力气，为 0 或提示没有力气且快捷栏已配置食物时自动按 Z 补充；未配置或食物耗尽时安全停机。",
   "task.shop_bulk_buy.label": "商店批量购买食材",
   "task.shop_bulk_buy.description": "在游戏内打开杂货商店（「杂货小物」页）后启动；自动识别肉、蛋、奶卡片，循环将购买数量拉满（10 份）确认购买并关闭「获得物品」结算界面。",

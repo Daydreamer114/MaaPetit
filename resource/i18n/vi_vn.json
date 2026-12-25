@@ -653,6 +653,8 @@
   "option.TreeChopping_AutoPickup.description": "Mặc định bật. Khi tắt, nhân vật chỉ chặt cây, không nhặt đồ sau mỗi cây. Sau khi chặt xong, bạn có thể dùng tính năng xây dựng hành tinh để nhặt hàng loạt.",
   "option.TreeChopping_PickupOnMove.label": "Nhặt đồ dọc đường",
   "option.TreeChopping_PickupOnMove.description": "Khi thấy lời nhắc Nhặt thông thường trên đường đi, nhân vật sẽ nhấn giữ phím tương tác mà không đổi lộ trình. Bỏ qua bóng tuyết, thu hoạch và mở rương. Mặc định tắt.",
+  "option.TreeChopping_PickupReturn.label": "Quay lại nhặt đồ rơi sau khi chặt xong",
+  "option.TreeChopping_PickupReturn.description": "Khi chặt đến cuối tuyến đường, nhân vật quay lại theo vạch trắng với cùng kiểu di chuyển; sau mỗi bước, nếu thấy lời nhắc Nhặt thông thường thì nhấn giữ phím tương tác, và kết thúc ở đầu kia của vạch trắng. Không giới hạn số bước, vẫn dùng được khi tắt Tự động nhặt. Mặc định tắt.",
   "option.TreeChopping_AutoEat.description": "Kiểm tra Sức Mạnh khi đi và trước khi vung rìu; nhấn Z để ăn đồ ăn trong ô nhanh khi Sức Mạnh về 0 hoặc khi có lời nhắc Sức Mạnh thấp, và dừng an toàn khi hết đồ ăn.",
   "task.shop_bulk_buy.label": "Mua nguyên liệu số lượng lớn tại cửa hàng",
   "task.shop_bulk_buy.description": "Bắt đầu sau khi mở trang cửa hàng tạp hóa trong game; tự động tìm các thẻ Thịt, Trứng và Sữa, kéo số lượng lên tối đa (10), xác nhận mua và đóng lớp phủ phần thưởng.",

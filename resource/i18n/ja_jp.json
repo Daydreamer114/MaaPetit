@@ -616,6 +616,8 @@
   "option.TreeChopping_AutoPickup.description": "初期設定はオンです。オフにすると木ごとの拾得を省き、伐採のみを行います。伐採後に星の建設機能でまとめて回収できます。",
   "option.TreeChopping_PickupOnMove.label": "移動中に拾う",
   "option.TreeChopping_PickupOnMove.description": "移動中に通常の「拾う」が表示されたら、元のルートを変えずに操作キーを長押しします。雪玉の拾得、収穫、宝箱の開封は行いません。初期設定はオフです。",
+  "option.TreeChopping_PickupReturn.label": "伐採後に引き返してドロップ品を拾う",
+  "option.TreeChopping_PickupReturn.description": "ルートの終点まで伐採したあと、同じ移動方式で白線を引き返します。一歩ごとに通常の「拾う」表示を確認し、表示されていれば操作キーを長押しします。白線の反対側の端で終了します。歩数の上限はなく、「自動拾得」がオフでも使えます。初期設定はオフです。",
   "option.TreeChopping_AutoEat.description": "移動・伐採前にスタミナを確認し、0 または不足表示時に Z でクイック料理を食べます。未設定・食料切れで安全停止します。",
   "task.shop_bulk_buy.label": "ショップ食材一括購入",
   "task.shop_bulk_buy.description": "ゲーム内で雑貨ショップ（「雑貨や食品」タブ）を開いて起動します。肉・卵・ミルクを認識し最大数量（10 個）で繰り返し購入します。",

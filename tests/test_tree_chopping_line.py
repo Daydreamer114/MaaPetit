@@ -127,6 +127,40 @@ class LineRouteVisionTests(unittest.TestCase):
             with self.subTest(corner=py):
                 self.assertFalse(observe_line_route(_frame(corner, (0.0, py))).branch("east").jog)
 
+    def test_past_a_z_bend_a_short_next_leg_is_the_players_own_not_the_one_left_behind(self) -> None:
+        # The sprite hides most of a next leg that short; the one left behind shows over more rows, a tile aside.
+        for lighting in ("day", "night"):
+            for cells_on in (2, 3):
+                for px, py in ((0.7, -4.0), (0.85, -3.7), (1.0, -4.0), (1.0, -4.6), (1.13, -4.1)):
+                    with self.subTest(lighting=lighting, cells_on=cells_on, at=(px, py)):
+                        view = observe_line_route(_frame(_z_bend(cells_on), (px, py), lighting=lighting))
+                        self.assertAlmostEqual(view.rail_x, OX + 100 * (1.0 - px), delta=6)
+                        self.assertTrue(view.end_ahead or view.ahead_px == 0.0)
+                        west = view.branch("west")
+                        self.assertAlmostEqual(west.dy, -75.0 * (4.0 + py), delta=12.0)
+                        self.assertEqual((west.jog, west.back), (False, True))
+        # A tile along the next leg of a corner the old one is still the leg to read: the camera has yet to turn.
+        corner = {**{(0, y): "path" for y in range(0, -5, -1)}, **{(x, -4): "path" for x in range(1, 5)}}
+        for px, py in ((0.7, -4.0), (1.0, -4.0), (1.0, -4.4)):
+            with self.subTest(corner=(px, py)):
+                view = observe_line_route(_frame(corner, (px, py)))
+                self.assertAlmostEqual(view.rail_x, OX - 100 * px, delta=6)
+                self.assertFalse(view.branch("east").back)
+
+    def test_before_and_beside_a_z_bend_the_leg_to_walk_is_read(self) -> None:
+        # Two tiles before it the sprite hides the whole leg up to the bend; the next one, a tile aside, is not it.
+        short = {**{(0, y): "path" for y in range(0, -3, -1)}, **{(1, y): "path" for y in range(-2, -9, -1)}}
+        for lighting in ("day", "night"):
+            for px in (0.0, -0.1):
+                with self.subTest(lighting=lighting, px=px):
+                    view = observe_line_route(_frame(short, (px, 0.0), lighting=lighting))
+                    self.assertAlmostEqual(view.rail_x, OX - 100 * px, delta=6)
+                    self.assertAlmostEqual(view.branch("east").dy, -150.0, delta=12.0)
+                    self.assertTrue(view.branch("east").jog)
+        # Off the road beside the next leg, back from a tree: the leg behind the bend is nearer, but walked already.
+        past = observe_line_route(_frame(_z_bend(), (0.37, -5.8)))
+        self.assertAlmostEqual(past.rail_x, OX + 63, delta=6)
+
     def test_line_running_into_a_tree_crown_is_hidden_not_ended(self) -> None:
         view = observe_line_route(_frame(_straight(9), (0.0, 0.0), canopy={(0, -4), (0, -5), (0, -6)}))
         self.assertTrue(view.hidden_ahead)
@@ -185,6 +219,13 @@ class LineRouteVisionTests(unittest.TestCase):
         alone = _fit_leg(far, OX, OY)
         assert alone is not None
         self.assertAlmostEqual(alone[0], OX + 200, delta=3.0)
+        # A leg just over a tile aside is read where it runs, not leaning from there to the feet.
+        aside = [(OY + dy, float(OX - 113)) for dy in range(5, 160)]
+        for points, x in ((aside, OX - 113), ([*((OY + dy, float(OX - 13)) for dy in range(-170, -144)), *aside], OX - 13)):
+            fit = _fit_leg(points, OX, OY)
+            assert fit is not None
+            self.assertAlmostEqual(fit[0], x, delta=3.0)
+            self.assertAlmostEqual(fit[1], 0.0, delta=0.02)
 
     def test_a_line_on_sunlit_grey_road_counts_but_not_on_the_lavender_beach_sand(self) -> None:
         def hsv_bgr(h: int, s: int, v: int) -> tuple[int, int, int]:
@@ -492,9 +533,12 @@ class LineRouteVisionTests(unittest.TestCase):
 _SPURS = {(-1, -2): (-2, -2), (1, -3): (2, -3), (-1, -5): (-2, -5), (1, -5): (2, -5), (1, -8): (2, -8)}
 
 
-def _z_bend() -> dict[tuple[int, int], str]:
-    """Up five tiles, one tile east, up five more."""
-    return {**{(0, y): "path" for y in range(0, -5, -1)}, (1, -4): "path", **{(1, y): "path" for y in range(-5, -10, -1)}}
+def _z_bend(cells_on: int = 5) -> dict[tuple[int, int], str]:
+    """Up five tiles, one tile east, up `cells_on` more."""
+    return {
+        **{(0, y): "path" for y in range(0, -5, -1)}, (1, -4): "path",
+        **{(1, y): "path" for y in range(-5, -5 - cells_on, -1)},
+    }
 
 
 def _straight_route() -> dict[tuple[int, int], str]:
@@ -611,6 +655,24 @@ class LineRouteLoopTests(unittest.TestCase):
                 self.assertTrue(any("Z 字弯" in m for m in world.logs))
                 self.assertFalse(any("镜头转 90°" in m for m in world.logs), world.logs)
 
+    def test_two_tiles_between_a_z_bend_and_the_end_or_a_corner_are_walked(self) -> None:
+        # The sprite hides a leg that short. The one on the bend's other side was taken for the player's own: stepped
+        # across to it and back, or turned left and right on the spot, until the step budget ran out.
+        first = [(0, y) for y in range(0, -5, -1)]
+        for name, on, corners in (
+            ("end", [(1, -4), (1, -5), (1, -6)], 0),
+            ("corner", [(1, -4), (1, -5), *((x, -6) for x in range(1, 7))], 1),
+            ("after a corner", [(1, -4), (2, -4), *((x, -3) for x in range(2, 8))], 1),
+        ):
+            for mirror in (1, -1):
+                with self.subTest(name, mirror=mirror):
+                    route = [(mirror * x, y) for x, y in first + on]
+                    cells = {**dict.fromkeys(route, "path"), (-mirror, -2): "chop"}
+                    world = _line_world(cells, {(-mirror, -2): (-2 * mirror, -2)})
+                    res = self._run(world, max_steps_without_tree=40)
+                    self._assert_done(res, world, 1, route[-1])
+                    self.assertEqual(sum("镜头转 90°" in m for m in world.logs), corners, world.logs)
+
     def test_start_facing_away_or_at_45_degrees_turns_the_camera_onto_the_route(self) -> None:
         for start, yaw, end in (((0.0, -9.0), 183.0, (0, 0)), ((0.0, 0.0), 44.0, (0, -9))):
             with self.subTest(yaw=yaw):
@@ -672,6 +734,57 @@ class LineRouteLoopTests(unittest.TestCase):
         world = _line_world(_straight_route(), _SPURS, occluded_canopy_cells={(0, -6), (0, -7)})
         res = self._run(world)
         self._assert_done(res, world, 5, (0, -9))
+
+    def _hidden_end_world(self, cells, *, thing: float = 0.0, side: int = 1, fades: bool = False) -> _VirtualTileWorld:
+        """The road ends at (0, -5) under a crown that hides it from the starting camera angle only.
+
+        `thing`: something beside the end reads as a line this many cells long in the look to that side, and only from
+        there. `fades`: no longer once the character stands in its column.
+        """
+        world = _line_world(cells, {}, start_view_canopy_cells={(x, y) for x in range(-3, 4) for y in (-5, -6, -7)})
+        raw_capture = world.capture
+
+        def _capture() -> np.ndarray:
+            frame = raw_capture()
+            yaw = (world.camera_yaw_deg + 180.0) % 360.0 - 180.0
+            if thing and 45.0 < side * yaw < 135.0 and not (fades and world.wy < -5.0):
+                rad = math.radians(world.camera_yaw_deg)
+                for color, x0, x1, y0, y1 in (
+                    ((30, 79, 131), 0.5, thing + 0.5, -5.75, -4.85),
+                    ((238, 240, 240), 0.0, thing, -5.37, -5.23),
+                ):
+                    corners = [
+                        (
+                            OX + ((gx - world.wx) * math.cos(rad) + (gy - world.wy) * math.sin(rad)) * 100,
+                            OY + (-(gx - world.wx) * math.sin(rad) + (gy - world.wy) * math.cos(rad)) * 75,
+                        )
+                        for gx, gy in ((side * x0, y0), (side * x1, y0), (side * x1, y1), (side * x0, y1))
+                    ]
+                    cv2.fillConvexPoly(frame, np.round(np.array(corners)).astype(np.int32), color)
+            return frame
+
+        world.capture = _capture  # type: ignore[method-assign]
+        return world
+
+    def test_something_like_a_line_beside_a_hidden_end_is_no_way_on(self) -> None:
+        # Live 12-25 18:20: the look to the right read 110 px of line 45 px beside the feet. The camera stayed turned,
+        # the road walked so far passed for the next right turn, and the run went all the way back along it.
+        for side in (1, -1):
+            for thing, fades in ((1.52, False), (2.2, True)):
+                with self.subTest(side=side, thing=thing):
+                    world = self._hidden_end_world(_straight(6), thing=thing, side=side, fades=fades)
+                    res = self._run(world)
+                    self.assertEqual((res.succeeded, res.stop_reason), (True, "route_end"), world.logs[-6:])
+                    self.assertFalse(any("还有路" in m for m in world.logs), world.logs[-6:])
+                    self.assertLess(math.hypot(world.wx, world.wy + 5.0), 0.6, (world.wx, world.wy))
+
+    def test_a_turn_under_a_crown_seen_only_from_the_side_is_taken(self) -> None:
+        for side in (1, -1):
+            with self.subTest(side=side):
+                cells = {**_straight(6), **{(side * x, -5): "path" for x in range(1, 4)}}
+                world = self._hidden_end_world(cells)
+                res = self._run(world)
+                self._assert_done(res, world, 0, (side * 3, -5))
 
     def test_corner_turns_even_with_another_lanes_line_straight_ahead_past_a_gap(self) -> None:
         # Live 12-12 21:03: the next lane's line started two tiles past a left corner, straight ahead. Seen past
@@ -968,7 +1081,10 @@ class SunHoursOptionTests(unittest.TestCase):
         cases = {c["name"]: c for c in task_cfg["option"]["TreeChopping_Route"]["cases"]}
         self.assertEqual(
             cases["line"]["option"],
-            ["TreeChopping_LineWalk", "TreeChopping_ChopHold", "TreeChopping_AutoPickup", "TreeChopping_AutoEat"],
+            [
+                "TreeChopping_LineWalk", "TreeChopping_ChopHold", "TreeChopping_AutoPickup", "TreeChopping_AutoEat",
+                "TreeChopping_PickupReturn",
+            ],
         )
         # The daylight hours only apply to the forward walk.
         walk = {c["name"]: c for c in task_cfg["option"]["TreeChopping_LineWalk"]["cases"]}

@@ -10,9 +10,12 @@ Uses a fixed low-angle chase camera (calibrated cross-device via `PitchControlle
     target `550`), and recede upward (`y < 530`) as the player walks backwards (`S`).
   - At 90-deg corners visible right below the feet, rotates camera CCW (`-90 deg`) for a right-going
     branch or CW (`+90 deg`) for a left-going branch so the new leg aligns with Screen-DOWN (`S`).
+  - With `pickup_return` the camera turns round at the line's end and the route is walked back the same
+    way, backwards, without chopping: only drops are picked up.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import math
 import time
@@ -28,6 +31,7 @@ from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.fishing_vision import dismiss_fishing_blocking_popup
 from maapetit.agent.stamina.vision import FoodVision
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
+from maapetit.agent.navigation.line_contour import LineContour2DPlan, smooth_white_line_turnaround
 from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.navigation.pitch_control import PitchController
 from maapetit.agent.network_recovery import (
@@ -41,7 +45,9 @@ from maapetit.agent.tree_chopping.low_angle import (
     CHOP_READY_Y_MAX,
     CHOP_READY_Y_MIN,
     CHOP_TARGET_Y,
+    LOWANGLE_CANON_H,
     LOWANGLE_FEET_X,
+    LOWANGLE_FEET_Y,
     BranchSide,
     LowAngleChopTile,
     LowAngleRouteView,
@@ -109,6 +115,10 @@ _MEM_FORGET_Y: float = 420.0
 _STEP_BACKWARD_PROGRESS_PX: float = 62.0  # Approximate upward pixel shift per `walk_step_s` of `S`
 _MAX_CONSECUTIVE_LOST_FRAMES: int = 4
 _PICKUP_POST_CHOP_WAIT_S: float = 0.25
+_CORNER_AHEAD_Y: float = 635.0  # A corner seen lower than this is still a step or more away.
+_BACK_AT_END_PX: float = 20.0  # On the way back: this close to the line's end it is reached.
+_BACK_FROM_DROP_STEPS: int = 4  # After fetching a drop from past a corner: up to this many steps back...
+_BACK_FROM_DROP_STEP_S: float = 0.20  # ...of this length (the first one mostly turns the character round).
 
 
 @dataclass
@@ -394,18 +404,34 @@ def _return_to_rail(
     runtime: Runtime,
     adapter: ForegroundInput,
     seg: ViewGenSegmenterProtocol,
-    step_back: str,
+    step_back: str | None,
 ) -> LowAngleRouteView | None:
-    """Step back from a side chop spot onto the white line using closed-loop `rail_x` checks."""
-    runtime.sleep(0.10)
-    frame = runtime.capture()
-    view = observe_low_angle_route(frame, segmenter=seg) if frame is not None else None
+    """Step back from a side chop spot onto the white line using closed-loop `rail_x` checks.
+
+    `step_back`: the key toward the line while it is not under the feet; `None` (after fetching a drop, which can lie
+    anywhere around): toward where the line still shows.
+    """
+
+    def _look() -> LowAngleRouteView | None:
+        runtime.sleep(0.10)
+        frame = runtime.capture()
+        return observe_low_angle_route(frame, segmenter=seg) if frame is not None else None
+
+    view = _look()
+    if step_back is None:
+        # No line below the feet: the drop lay past a corner or past the line's end, so the line is behind, up the screen.
+        for _ in range(_BACK_FROM_DROP_STEPS):
+            if runtime.stopped or view is None or view.at_corner or view.line_below_feet:
+                break
+            _hold_binding_timed(adapter, "forward", _BACK_FROM_DROP_STEP_S)
+            view = _look()
+        if view is None or view.at_corner or view.line_x is None:
+            return view  # A corner is turned from here.
+        step_back = "right" if view.line_x > LOWANGLE_FEET_X else "left"
 
     if view is None or view.rail_x is None:
         _hold_binding_timed(adapter, step_back, 0.38)
-        runtime.sleep(0.10)
-        frame = runtime.capture()
-        view = observe_low_angle_route(frame, segmenter=seg) if frame is not None else None
+        view = _look()
         if view is None or view.rail_x is None:
             return view
 
@@ -424,10 +450,60 @@ def _return_to_rail(
         key = "right" if go_right else "left"
         dur = turn_s + max(0.06, min(0.36, abs(err_x) / 310.0))
         _hold_binding_timed(adapter, key, dur)
-        runtime.sleep(0.10)
-        frame = runtime.capture()
-        view = observe_low_angle_route(frame, segmenter=seg) if frame is not None else None
+        view = _look()
     return view
+
+
+def _turn_at_corner(
+    runtime: Runtime, adapter: ForegroundInput, seg: ViewGenSegmenterProtocol, view: LowAngleRouteView, side: BranchSide
+) -> None:
+    """Turn the camera by a quarter: the leg that goes on to `side` then runs down the screen."""
+    turn_sign = backward_camera_turn_sign(side)
+    side_zh = "右侧" if side == "right" else "左侧"
+    dir_zh = "逆时针" if turn_sign < 0 else "顺时针"
+    runtime.log(
+        f"脚下检测到向{side_zh}拐弯（branch_px={view.branch_px}, y={view.branch_y}），"
+        f"倒走视角{dir_zh}旋转 90° 对齐新路段。"
+    )
+    if view.branch_y is not None and view.branch_y > _CORNER_AHEAD_Y:
+        _hold_binding_timed(adapter, "backward", 0.16)
+        runtime.sleep(0.08)
+    _rotate_camera_dx(
+        runtime,
+        adapter,
+        turn_sign * _QUARTER_TURN_TOTAL_DX,
+        steps=_QUARTER_TURN_STEPS,
+    )
+    f_post = runtime.capture()
+    if f_post is not None:
+        v_post = observe_low_angle_route(f_post, segmenter=seg)
+        if v_post is not None:
+            _trim_backward_yaw(runtime, adapter, v_post)
+            _recenter_on_rail(runtime, adapter, v_post)
+
+
+def _turn_around(runtime: Runtime, adapter: ForegroundInput, observe: Callable[[Any], LowAngleRouteView | None]) -> None:
+    """Fishing's turn at the line's end, with the low camera: turn until the line just walked runs down from the feet."""
+
+    def _plan(frame: Any) -> LineContour2DPlan:
+        view = observe(frame)
+        if view is None or view.rail_x is None:
+            return LineContour2DPlan(found=False, at_dead_end=False)
+        return LineContour2DPlan(
+            found=True,
+            at_dead_end=not view.bottom_continues and view.branch_side is None,
+            bearing_deg=view.rail_angle_deg,
+            reach_px=LOWANGLE_CANON_H - LOWANGLE_FEET_Y,
+        )
+
+    smooth_white_line_turnaround(
+        runtime,
+        adapter,
+        plan_fn=_plan,
+        camera_move_fn=lambda controller, dx, dy=0: relative_camera(controller, dx, dy, humanize=False),
+        px_per_deg=_QUARTER_TURN_TOTAL_DX / 90.0,
+        restore_pitch=False,
+    )
 
 
 def _hold_chop_exact_wallclock(
@@ -607,6 +683,7 @@ def run_low_angle_backward_route(
     chop_hold_s: float = tc.DEFAULT_CHOP_HOLD_S,
     pickup_hold_s: float | None = tc.DEFAULT_PICKUP_HOLD_S,
     pickup_on_move: bool = False,
+    pickup_return: bool = False,
     walk_step_s: float = tc.DEFAULT_WALK_STEP_S,
     auto_eat: bool = True,
     max_trees: int = tc.DEFAULT_MAX_TREES,
@@ -638,7 +715,7 @@ def run_low_angle_backward_route(
     scale_fn = lambda: getattr(runtime, "capture_horizontal_scale", 1.0)
     f_vision = FoodVision(horizontal_scale_fn=scale_fn) if food_vision is None else food_vision
     p_detector = pickup_detector
-    if p_detector is None and pickup_hold_s is not None:
+    if p_detector is None and (pickup_hold_s is not None or pickup_return):
         p_detector = PickupDetector(horizontal_scale_fn=scale_fn)
     net_guard = NetworkReconnectGuard() if reconnect_guard is None else reconnect_guard
     sampler = (
@@ -752,8 +829,12 @@ def run_low_angle_backward_route(
         step_budget = max(1, int(max_steps_without_tree))
         last_tree_step = 0  # `grid_steps` when the last tree came down: the step budget counts from there.
         tree_cap = max(0, int(max_trees))
+        back = tc.PickupReturn(runtime, adapter, p_detector, enabled=pickup_return)
+        back_at_end = False  # The way back has walked its last stretch: one more look, then done.
+        end_left_px: float | None = None  # On the way back: from the feet to the line's end, if that was in sight.
+        corner_side: BranchSide | None = None  # On the way back: to which side the line goes on at a corner in sight.
 
-        while grid_steps - last_tree_step < step_budget and not runtime.stopped:
+        while (back.active or grid_steps - last_tree_step < step_budget) and not runtime.stopped:
             frame = runtime.capture()
             if frame is None:
                 return TreeChoppingResult(False, trees_chopped, grid_steps, food_eaten, "empty_frame")
@@ -771,6 +852,7 @@ def run_low_angle_backward_route(
                     pitch_controller=active_pitch_ctrl,
                 )
                 memories.clear()
+                corner_side = None
                 pending_step_back = False
                 continue
 
@@ -784,24 +866,61 @@ def run_low_angle_backward_route(
                     runtime.sleep(0.20)
                     continue
 
-            ok_eat, eaten_now, frame_after = _ensure_stamina(
-                runtime,
-                adapter,
-                vision,
-                f_vision,
-                frame,
-                auto_eat=auto_eat,
-                dialogue_detector=dialogue_detector,
-            )
-            food_eaten += eaten_now
-            if not ok_eat:
-                return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, grid_steps, food_eaten)
-            if frame_after is not None:
-                frame = frame_after
+            eaten_now = 0
+            if back.active:  # Nothing is chopped on the way back: no stamina needed.
+                gone = pending_shift_px / _STEP_BACKWARD_PROGRESS_PX if pending_step_back else 0.0
+                if back.pick(frame, gone):
+                    if not back_at_end:
+                        seen = _return_to_rail(runtime, adapter, seg, None)
+                        if seen is not None and not seen.bottom_continues:
+                            if corner_side is None:
+                                corner_side = seen.branch_side
+                            # Led round the corner by the drop: turned right away, as the next one can lead on along
+                            # this leg, even past its end. Before the corner the rest of a pile comes first.
+                            if seen.past_corner and corner_side is not None:
+                                _turn_at_corner(runtime, adapter, seg, seen, corner_side)
+                                corners_turned += 1
+                                corner_side = None
+                                dead_end_streak = 0
+                    yaw_trim_streak = 0
+                    last_yaw_sign = 0
+                    recenter_streak = 0
+                    last_recenter_sign = 0
+                    continue
+                if back_at_end:
+                    runtime.log(back.done_zh(trees_chopped))
+                    return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "route_end")
+                if back.blocked:
+                    runtime.log(back.blocked_zh(trees_chopped))
+                    return TreeChoppingResult(False, trees_chopped, grid_steps, food_eaten, "blocked")
+            else:
+                ok_eat, eaten_now, frame_after = _ensure_stamina(
+                    runtime,
+                    adapter,
+                    vision,
+                    f_vision,
+                    frame,
+                    auto_eat=auto_eat,
+                    dialogue_detector=dialogue_detector,
+                )
+                food_eaten += eaten_now
+                if not ok_eat:
+                    return TreeChoppingResult.stamina_stop(f_vision, trees_chopped, grid_steps, food_eaten)
+                if frame_after is not None:
+                    frame = frame_after
 
             view = _observe(frame)
             if view is None or not view.has_line:
                 lost_streak += 1
+                if end_left_px is not None:
+                    if pending_step_back:
+                        end_left_px = float(end_left_px - pending_shift_px)
+                        pending_step_back = False
+                    if end_left_px <= _STEP_BACKWARD_PROGRESS_PX:
+                        # Walked onto the line's end: the character hides it now. Look twice more to be sure.
+                        back_at_end = lost_streak > 2
+                        runtime.sleep(0.12)
+                        continue
                 max_lost_streak = max(max_lost_streak, lost_streak)
                 if lost_streak <= 2:
                     runtime.log(f"脚下白线暂时被前景遮挡（第 {lost_streak} 次），小步倒走越过遮挡。", detail=True)
@@ -825,21 +944,29 @@ def run_low_angle_backward_route(
                         },
                         priority=True,
                     )
-                    runtime.log(f"连续 {lost_streak} 帧未在脚下 ROI 检测到白线，低俯角倒走砍树安全停止（共完成 {trees_chopped} 处）。")
+                    runtime.log(
+                        f"{'回头拾取时' if back.active else ''}连续 {lost_streak} 帧未在脚下 ROI 检测到白线，"
+                        f"低俯角倒走砍树安全停止（共完成 {trees_chopped} 处）。"
+                    )
                     return TreeChoppingResult(False, trees_chopped, grid_steps, food_eaten, "line_lost")
                 runtime.sleep(0.12)
                 continue
 
             lost_streak = 0
+            end_left_px = None
+            if back.active and view.line_ends and view.line_y_bounds is not None:
+                end_left_px = view.line_y_bounds[1] - LOWANGLE_FEET_Y
+            corner_ahead = view.branch_y is not None and view.branch_y > _CORNER_AHEAD_Y
+            corner_side = view.branch_side if corner_ahead else None
             sampler.maybe_capture_lighting_shift(frame)
 
-            if pickup_on_move and pending_step_back and not eaten_now:
+            if pickup_on_move and pending_step_back and not eaten_now and not back.active:
                 tc.pickup_on_walk_frame(runtime, adapter, p_detector, frame)
 
             # Track chopped tiles visually across frames and filter down to never-chopped candidates.
             fresh_tiles = _track_chop_memories(
                 memories,
-                view.tiles,
+                () if back.active else view.tiles,
                 stepped_back=pending_step_back,
                 expected_shift_px=pending_shift_px,
             )
@@ -851,6 +978,8 @@ def run_low_angle_backward_route(
                 recenter_streak < _MAX_CONSECUTIVE_RECENTERS
                 and view.rail_x is not None
                 and abs(float(view.rail_x) - LOWANGLE_FEET_X) > _OFF_ROAD_RECENTER_PX
+                # Seen from beside the road the next leg looks like a rail.
+                and not (back.active and view.at_corner)
             ):
                 moved_sign = _recenter_on_rail(
                     runtime,
@@ -928,43 +1057,46 @@ def run_low_angle_backward_route(
 
             # 2. Check 90-deg corner visible inside under-feet ROI (`y in [520, 720]`).
             if view.branch_side is not None and not view.bottom_continues:
-                turn_sign = backward_camera_turn_sign(view.branch_side)
-                side_zh = "右侧" if view.branch_side == "right" else "左侧"
-                dir_zh = "逆时针" if turn_sign < 0 else "顺时针"
-                runtime.log(
-                    f"脚下检测到向{side_zh}拐弯（branch_px={view.branch_px}, y={view.branch_y}），"
-                    f"倒走视角{dir_zh}旋转 90° 对齐新路段。"
-                )
-                if view.branch_y is not None and view.branch_y > 635.0:
-                    _hold_binding_timed(adapter, "backward", 0.16)
-                    runtime.sleep(0.08)
-                _rotate_camera_dx(
-                    runtime,
-                    adapter,
-                    turn_sign * _QUARTER_TURN_TOTAL_DX,
-                    steps=_QUARTER_TURN_STEPS,
-                )
+                _turn_at_corner(runtime, adapter, seg, view, view.branch_side)
                 corners_turned += 1
+                corner_side = None
                 memories.clear()
                 dead_end_streak = 0
                 yaw_trim_streak = 0
                 last_yaw_sign = 0
                 recenter_streak = 0
                 last_recenter_sign = 0
-                f_post = runtime.capture()
-                if f_post is not None:
-                    v_post = observe_low_angle_route(f_post, segmenter=seg)
-                    if v_post is not None:
-                        _trim_backward_yaw(runtime, adapter, v_post)
-                        _recenter_on_rail(runtime, adapter, v_post)
                 continue
 
             # 3. Confirm route dead-end across 2 consecutive frames.
             if view.dead_end_likely:
                 dead_end_streak += 1
                 if dead_end_streak >= 2:
+                    if end_left_px is not None and end_left_px > _BACK_AT_END_PX:
+                        # The end shows from up to two cells away, and the first trees' drops lie there: walk up to it.
+                        back_at_end = end_left_px <= _STEP_BACKWARD_PROGRESS_PX
+                        part = min(1.0, end_left_px / _STEP_BACKWARD_PROGRESS_PX)
+                        _hold_binding_timed(adapter, "backward", max(0.12, float(walk_step_s) * part))
+                        grid_steps += 1
+                        pending_step_back = True
+                        pending_shift_px = _STEP_BACKWARD_PROGRESS_PX * part
+                        runtime.sleep(0.08)
+                        continue
                     tc._save_trace_snapshot("03_lowangle_end", frame)
-                    runtime.log(f"已倒走至白线路线终点，自动砍树完成（共完成 {trees_chopped} 处砍树点）。")
+                    if back.begin(trees_chopped):
+                        _turn_around(runtime, adapter, _observe)
+                        memories.clear()
+                        dead_end_streak = 0
+                        yaw_trim_streak = 0
+                        last_yaw_sign = 0
+                        recenter_streak = 0
+                        last_recenter_sign = 0
+                        continue
+                    runtime.log(
+                        back.done_zh(trees_chopped)
+                        if back.active
+                        else f"已倒走至白线路线终点，自动砍树完成（共完成 {trees_chopped} 处砍树点）。"
+                    )
                     return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "route_end")
                 runtime.sleep(0.14)
                 continue

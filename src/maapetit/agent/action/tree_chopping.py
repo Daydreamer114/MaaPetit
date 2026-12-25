@@ -16,6 +16,7 @@ placed right against each trunk between the road and the tree (either side of th
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import math
 import os
@@ -63,6 +64,7 @@ from maapetit.agent.tree_chopping.vision import (
     DIR_TO_KEY_NAME,
     ForwardChopTile,
     ForwardView,
+    GRID_STEP_X,
     PLAYER_TILE_CENTER_XY,
     TileGridSnapshot,
     TileLabCalibration,
@@ -70,6 +72,7 @@ from maapetit.agent.tree_chopping.vision import (
     TreeChoppingVision,
     analyze_tile_grid,
     any_tile_near_player,
+    build_chop_hud_mask,
     build_tile_preset,
     calibrate_path_lab_anchor,
     choose_forward_quarter_turns,
@@ -815,20 +818,215 @@ def _execute_chop_and_pickup(
     )
 
 
+def _pickup_offered(runtime: Runtime, detector: PickupDetector, frame: Frame) -> bool:
+    """The game shows the plain `[F] 拾取` prompt, no other one."""
+    hit = detector.probe(frame, runtime, allow_key_fallback=True)
+    return isinstance(hit, PickupHit) and hit.label == PICKUP_LABEL_PICK
+
+
 def pickup_on_walk_frame(
     runtime: Runtime, adapter: ForegroundInput, detector: PickupDetector | None, frame: Frame,
-) -> None:
-    """Use the assist's hold mode once per completed walk step. Never take over movement or retry a step."""
+    *, log_tag: str = "随手拾取：赶路时",
+) -> bool:
+    """Use the assist's hold mode once per completed walk step. Never take over movement or retry a step.
+
+    Returns whether the interact key was held.
+    """
     if detector is None or not detector.ready or runtime.stopped:
-        return
+        return False
     generation = adapter.generation
-    hit = detector.probe(frame, runtime, allow_key_fallback=True)
-    if not isinstance(hit, PickupHit) or hit.label != PICKUP_LABEL_PICK:
-        return
+    if not _pickup_offered(runtime, detector, frame):
+        return False
     if runtime.stopped or not adapter.foreground() or adapter.generation != generation:
-        return
+        return False
     _hold_binding_timed(adapter, "interact", Exploration.PICKUP_HOLD_SECONDS)
-    runtime.log("随手拾取：赶路时识别到「拾取」，已长按交互键。", detail=True)
+    runtime.log(f"{log_tag}识别到「拾取」，已长按交互键。", detail=True)
+    return True
+
+
+PICKUP_RETURN_SETTLE_S: float = 0.14
+# A hold takes what lies in the 3x3 cells around the drop offered. If that one lay beside the line, drops on the other
+# side are still there: their prompt shows again once the character has got up, and no more when it has walked up beside
+# them. So wait for it this long after the hold: live it was never back within 0.7 s, and 1.1-1.2 s after the hold it
+# was there with the character a step further on. (A drop on the line leaves nothing on either side.)
+PICKUP_RETURN_PROMPT_BACK_S: float = 1.4
+# The name of the drop offered shows above it, on a tag whose tip points at the drop.
+DROP_NAME_ROI: tuple[int, int, int, int] = (440, 250, 390, 400)  # Around the character, up to the prompt.
+DROP_NAME_TIP_PX: int = 18  # The tip is this far left of where the name ends, however long it is.
+# The last this many looks together got on by fewer cells than this: blocked, or lost where the line goes.
+PICKUP_RETURN_BLOCKED_LOOKS: int = 30
+PICKUP_RETURN_BLOCKED_CELLS: float = 2.0
+# Holding `F` can walk the character over to the drop. One that cannot be picked up (a full bag, something in the way) would
+# draw it back from every step on, forever. The third of the last holds to end at one spot raises the suspicion; it is
+# sure when more holds right there change nothing either. Then walk on for a few looks without `F`, twice as many every
+# time soon after.
+PICKUP_RETURN_ENDS_KEPT: int = 12
+PICKUP_RETURN_SPOT_HOLDS: int = 3
+PICKUP_RETURN_STAY_HOLDS: int = 3
+PICKUP_RETURN_PASS_LOOKS: int = 3
+PICKUP_RETURN_PASS_SOON_LOOKS: int = 20
+SPOT_ALIKE_MIN: float = 0.22  # Views of one spot: above 0.3, even with leaves in the wind; of two: below 0.16.
+SPOT_NEAR_PX: int = 16  # Drawn to the same drop again the character stops this close to where it did before...
+SPOT_STILL_PX: int = 4  # ...and while it stands there the view moves no further than this (1280x720).
+
+
+def _offered_drop_x(runtime: Runtime, frame: Frame) -> float | None:
+    """Screen x of the drop the `[F] 拾取` prompt is for."""
+    for hit in runtime.ocr(roi=DROP_NAME_ROI, frame=frame, anchor="world"):
+        x, _, w, h = hit.box
+        if hit.score >= 0.6 and 16 <= h <= 34:
+            return float(x + w - DROP_NAME_TIP_PX)
+    return None
+
+
+def _ground_detail(frame: Frame) -> list[tuple[Frame, Frame]]:
+    """The ground left and right of the character (half size) in blocks: how each changes rightward and downward."""
+    gray = cv2.cvtColor(cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    right, down = cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1)
+    for change in (right, down):
+        change[build_chop_hud_mask(360, 640) > 0] = 0.0
+        change[165:265, 410:] = 0.0  # The prompt.
+    return [(right[y : y + 45, x : x + 155], down[y : y + 45, x : x + 155]) for y in range(100, 280, 45) for x in (115, 370)]
+
+
+def _same_spot(a: list[tuple[Frame, Frame]], b: list[tuple[Frame, Frame]], within_px: int) -> bool:
+    """Two `_ground_detail` were taken at one spot. (Rows of trees planted alike can look the same a few cells on.)
+
+    The changes in both directions have to match: along itself a straight road looks the same everywhere. The median
+    block decides, so that neither a notice that stays put on the screen nor something walking past does.
+    """
+    m = within_px // 2
+    alike = [
+        np.minimum(*(cv2.matchTemplate(q, p[m:-m, m:-m], cv2.TM_CCOEFF_NORMED) for p, q in zip(*blocks, strict=True)))
+        for blocks in zip(a, b, strict=True)
+    ]
+    return float(np.median(alike, axis=0).max()) >= SPOT_ALIKE_MIN
+
+
+class PickupReturn:
+    """「完成砍树后，回头拾取掉落物」: once the route is walked to its end, walk it back and pick up what lies there.
+
+    Each route turns round and walks back in its own way; the look for the `[F] 拾取` prompt after every step is shared.
+    The way back has no step limit: a run stopped and started again half way does not know how long the route is, so it
+    ends where a chopping run does, at the end of the white line. Only a walk that no longer gets on is stopped earlier.
+    """
+
+    def __init__(
+        self,
+        runtime: Runtime,
+        adapter: ForegroundInput,
+        detector: PickupDetector | None,
+        *,
+        enabled: bool,
+        trees_both_sides: bool = True,
+    ) -> None:
+        if enabled and (detector is None or not detector.ready):
+            runtime.log("拾取检测器不可用，这次砍完树后不会回头拾取。")
+            enabled = False
+        self.runtime = runtime
+        self.adapter = adapter
+        self.detector = detector
+        self.pending = enabled  # Switched on and not started yet.
+        self.active = False
+        self.picked = 0
+        self._looks = 0
+        self._last_look: Frame | None = None
+        self._held = False  # The last look held `F`.
+        self._held_at = 0.0  # When the last hold ended.
+        self._trees_both_sides = trees_both_sides  # Left and right of the line, as seen on the screen.
+        self._sides: set[int] = set()  # Those the holds since the last step have taken the drops from (left -1, right 1).
+        self._gone: deque[float] = deque(maxlen=PICKUP_RETURN_BLOCKED_LOOKS)  # Cells got on in each of the last steps.
+        self._ends: list[list[tuple[Frame, Frame]]] = []  # Where the last holds ended (`_ground_detail`).
+        self._pass_looks = 0  # How long the last drop was passed by, and until which look.
+        self._pass_until = 0
+
+    def begin(self, trees_chopped: int) -> bool:
+        """The route was walked to its end: whether the way back starts now."""
+        if not self.pending or self.runtime.stopped:
+            return False
+        self.pending = False
+        self.active = True
+        self.runtime.log(f"已砍到路线终点（共完成 {trees_chopped} 处砍树点），开始往回走，拾取路上的掉落物。")
+        return True
+
+    def pick(self, frame: Frame, gone: float) -> bool:
+        """Hold `F` if the prompt offers a drop here. `True`: held, get back onto the line and look again (holding it
+        can walk the character over to the drop); `False`: nothing more to pick up here, walk on.
+
+        `gone`: how many cells the walk reckons it got on along the line since the last look (backward: below 0).
+        """
+        self._looks += 1
+        moved = _frame_ground_mad(self._last_look, frame) >= STALL_MOTION_MAD_MIN
+        self._last_look = frame
+        from_drop = self._held
+        self._held = self._looks > self._pass_until and (self._hold(frame) or from_drop and self._hold_other_side())
+        if not self._held:
+            self._sides.clear()
+            if not from_drop:  # The step away from a drop does not count: one that stays draws the character back.
+                self._gone.append(gone if moved else 0.0)  # Steps against something in the way are reckoned as well.
+            return False
+        if self._drop_stays():
+            soon = self._looks - self._pass_until <= PICKUP_RETURN_PASS_SOON_LOOKS
+            self._pass_looks = max(PICKUP_RETURN_PASS_LOOKS, 2 * self._pass_looks if soon else 0)
+            self._pass_until = self._looks + self._pass_looks
+            self.runtime.log("回头拾取：这里的掉落物按了几次都捡不起来（背包满了或被挡住），先往前走。")
+        return True
+
+    def _hold(self, frame: Frame) -> bool:
+        if not pickup_on_walk_frame(self.runtime, self.adapter, self.detector, frame, log_tag="回头拾取："):
+            return False
+        self._held_at = time.monotonic()
+        self.picked += 1
+        x = _offered_drop_x(self.runtime, frame) if self._trees_both_sides else None
+        dx = 0.0 if x is None else x - PLAYER_TILE_CENTER_XY[0]
+        self._sides |= {-1, 1} if abs(dx) < 0.5 * GRID_STEP_X else {-1 if dx < 0 else 1}
+        self.runtime.sleep(PICKUP_RETURN_SETTLE_S)
+        return True
+
+    def _hold_other_side(self) -> bool:
+        """After holds for drops on one side of the line only: wait for the prompt of one on the other side."""
+        remaining = PICKUP_RETURN_PROMPT_BACK_S - (time.monotonic() - self._held_at) if len(self._sides) == 1 else 0.0
+        while remaining > 0.0:
+            wait = min(0.12, remaining)
+            self.runtime.sleep(wait)
+            frame = self.runtime.capture()
+            if frame is not None and self._hold(frame):
+                return True
+            remaining = min(remaining - wait, PICKUP_RETURN_PROMPT_BACK_S - (time.monotonic() - self._held_at))
+        return False
+
+    def _drop_stays(self) -> bool:
+        """After a hold: whether the drop cannot be picked up."""
+        frame = self.runtime.capture()
+        if frame is None:
+            return False
+        spot = _ground_detail(frame)
+        self._ends = [*self._ends, spot][-PICKUP_RETURN_ENDS_KEPT:]
+        if sum(_same_spot(end, spot, SPOT_NEAR_PX) for end in self._ends) < PICKUP_RETURN_SPOT_HOLDS:
+            return False
+        for _ in range(PICKUP_RETURN_STAY_HOLDS):  # A pile gets smaller, or draws the character on to its next drop.
+            if not self._hold(frame):
+                return False
+            frame = self.runtime.capture()
+            if frame is None or not _same_spot(spot, _ground_detail(frame), SPOT_STILL_PX):
+                return False
+        return self.detector is not None and _pickup_offered(self.runtime, self.detector, frame)
+
+    @property
+    def blocked(self) -> bool:
+        return len(self._gone) == PICKUP_RETURN_BLOCKED_LOOKS and sum(self._gone) < PICKUP_RETURN_BLOCKED_CELLS
+
+    def blocked_zh(self, trees_chopped: int) -> str:
+        return (
+            f"回头拾取时连着 {PICKUP_RETURN_BLOCKED_LOOKS} 步几乎没往前走（多半被挡住了，或认不准白线往哪走），"
+            f"自动砍树停止（共完成 {trees_chopped} 处砍树点，长按拾取 {self.picked} 次）。"
+        )
+
+    def done_zh(self, trees_chopped: int, how: str = "已往回走到白线的另一头") -> str:
+        return (
+            f"{how}，回头拾取完成（长按拾取 {self.picked} 次），"
+            f"自动砍树完成（共完成 {trees_chopped} 处砍树点）。"
+        )
 
 
 def _pickup_after_chop(
@@ -2442,6 +2640,10 @@ class TreeChoppingAction(CustomAction):
             runtime.log("请核对随手拾取设置。")
             return False
         pickup_on_move = auto_pickup and pickup_on_move
+        pickup_return = params.get("pickup_return", False)
+        if not isinstance(pickup_return, bool):
+            runtime.log("请核对回头拾取设置。")
+            return False
         pickup_hold_s = max(0.20, float(params.get("pickup_hold_s", DEFAULT_PICKUP_HOLD_S))) if auto_pickup else None
         if route_style == ROUTE_STYLE_LOW_ANGLE_BACKWARD:
             from .tree_chopping_low_angle import (
@@ -2477,6 +2679,7 @@ class TreeChoppingAction(CustomAction):
                 chop_hold_s=chop_hold_s,
                 pickup_hold_s=pickup_hold_s,
                 pickup_on_move=pickup_on_move,
+                pickup_return=pickup_return,
                 walk_step_s=walk_step_s,
                 auto_eat=auto_eat,
                 max_trees=max_trees,
@@ -2533,6 +2736,7 @@ class TreeChoppingAction(CustomAction):
                 "line_detector": line_detector,
                 "line_walk": line_walk,
                 "tree_side": "right" if str(params.get("tree_side") or "").strip().lower() == "right" else "left",
+                "pickup_return": pickup_return,
             }
         walk_step_s = max(0.08, float(params.get("walk_step_s", DEFAULT_WALK_STEP_S)))
         auto_eat = bool(params.get("auto_eat", True))

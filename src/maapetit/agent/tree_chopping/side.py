@@ -766,7 +766,7 @@ class EndRec:
     passes: int = 0
     obs: list[tuple[float, float, int]] = field(default_factory=list)  # (u, distance when seen, step)
     last_step: int = 0
-    looks: int = 0  # Frames spent standing on it to see it again (while seen only once).
+    looks: int = 0  # Frames spent standing on it to see it again (while seen only once), or stepping about next to it.
 
     @property
     def overruled(self) -> bool:

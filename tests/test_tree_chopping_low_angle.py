@@ -129,6 +129,24 @@ class LowAngleRoiAndGeometryTest(unittest.TestCase):
         self.assertIsNone(view.branch_side)
         self.assertTrue(view.dead_end_likely)
 
+    def test_the_line_of_the_next_row_is_not_part_of_this_one(self) -> None:
+        for side, row in (("left", slice(190, 212)), ("right", slice(1068, 1090))):
+            with self.subTest(row=side):
+                wl, soil, chop = _blank_masks()
+                wl[500:720, row] = 255
+                self.assertFalse(analyze_low_angle_masks(wl, soil, chop).has_line)
+                # This row ends: no corner toward the next one.
+                wl[585:640, 630:650] = 255
+                end = analyze_low_angle_masks(wl, soil, chop)
+                self.assertEqual((end.branch_side, end.line_y_bounds, end.dead_end_likely), (None, (585, 639), True))
+                # A corner the other way, with a log on its branch: the next row does not make up for it.
+                other, bar = ("right", slice(640, 1080)) if side == "left" else ("left", slice(200, 640))
+                wl[600:614, bar] = 255
+                wl[600:614, (slice(780, 815) if side == "left" else slice(465, 500))] = 0
+                corner = analyze_low_angle_masks(wl, soil, chop)
+                self.assertEqual((corner.branch_side, corner.bottom_continues), (other, False))
+                self.assertGreater(corner.branch_px, 3500)
+
     def test_observe_enables_low_angle_roi(self) -> None:
         wl, soil, chop = _blank_masks()
         wl[590:720, 630:650] = 255

@@ -243,6 +243,25 @@ describe('restoring saved tree routes', () => {
     }
   });
 
+  it.each([
+    ['line', true],
+    ['low_angle_backward', true],
+    ['blind', false],
+    ['orchard_select', false],
+  ])('offers going back for drops on %s: %s', (route, offered) => {
+    const values: SelectedTask['optionValues'] = { TreeChopping_Route: { type: 'select', caseName: route } };
+    const options = initializeAllOptionValues(tree.task[0].option, tree.option, values);
+    const task = { ...makeTask(options), taskName: 'tree_chopping' };
+    const params = () => JSON.parse(generateTaskPipelineOverride(task, project, 'petit_windows', 'default'))
+      .at(-1).MaaPetit_TreeChopping.custom_action_param;
+    expect(options.TreeChopping_PickupReturn).toEqual(offered ? { type: 'switch', value: false } : undefined);
+    expect(params().pickup_return).toBe(offered ? false : undefined);
+    // Switched on earlier on a white-line route: still nothing of it on the other routes.
+    options.TreeChopping_PickupReturn = { type: 'switch', value: true };
+    options.TreeChopping_AutoPickup = { type: 'switch', value: false };
+    expect(params().pickup_return).toBe(offered ? true : undefined);
+  });
+
   it.each([undefined, false, true])('shares TreeChopping_AutoEat on the blind route: %s', (saved) => {
     const values: SelectedTask['optionValues'] = {
       TreeChopping_Route: { type: 'select', caseName: 'blind' },

@@ -616,6 +616,8 @@
   "option.TreeChopping_AutoPickup.description": "기본값은 켜짐입니다. 끄면 나무만 베고 목재는 줍지 않습니다. 벌목 후 행성 건설 기능으로 한꺼번에 주울 수 있습니다.",
   "option.TreeChopping_PickupOnMove.label": "이동 중 줍기",
   "option.TreeChopping_PickupOnMove.description": "이동 중에 일반 줍기 표시가 뜨면 상호작용 키를 길게 누릅니다. 경로는 바뀌지 않습니다. 눈덩이 줍기, 수확, 보물 상자 열기는 건너뜁니다. 기본값은 꺼짐입니다.",
+  "option.TreeChopping_PickupReturn.label": "벌목 후 되돌아가며 떨어진 아이템 줍기",
+  "option.TreeChopping_PickupReturn.description": "경로 끝까지 벌목한 뒤 같은 이동 방식으로 흰색 선을 따라 되돌아갑니다. 한 걸음마다 일반 줍기 표시를 확인해 뜨면 상호작용 키를 길게 누르고, 흰색 선의 반대쪽 끝에서 끝납니다. 걸음 수 제한이 없으며 자동 줍기를 꺼도 사용할 수 있습니다. 기본값은 꺼짐입니다.",
   "option.TreeChopping_AutoEat.description": "이동·벌목 전 스태미나를 확인해 0이거나 부족 안내 시 Z 키로 퀵슬롯 음식을 먹습니다. 미배치·소진 시 안전 정지합니다.",
   "task.shop_bulk_buy.label": "상점 식재료 일괄 구매",
   "task.shop_bulk_buy.description": "게임 내 잡화 상점('잡화 소품' 탭)을 연 뒤 시작합니다. 고기·달걀·우유를 인식해 최대 수량(10개)으로 반복 구매합니다.",

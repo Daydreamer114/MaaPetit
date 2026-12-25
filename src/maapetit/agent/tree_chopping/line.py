@@ -107,6 +107,7 @@ BRANCH_AT_SPRITE_MIN_W = 28  # A leg's line is ~14-20 px wide on a row.
 # Its sideways stretch is about a tile (~80 px far up the screen, ~105 px at the feet with the line's width).
 JOG_MAX_REACH_PX = 150
 JOG_ONWARD_TOL_PX = 22  # The next leg starts this close to the stretch's far end (inside its line width).
+BEND_ACROSS_MIN_RATIO = 0.6  # Line share of the open pixels from one leg over to the next, on the stretch's rows.
 UNDER_FEET_ROWS = 22  # Rows right below the sprite that show the line while standing on a road tile.
 # Where the route really ends, its last soil tile shows past the line's end (the line stops at the tile's
 # middle). A tree crown cuts line and soil alike, so nothing but foliage shows there.
@@ -400,6 +401,8 @@ class LineBranch:
     # The stretch is one tile long and the line runs on up the screen from its far end: a sideways step onto
     # the next leg, not a turn.
     jog: bool = False
+    # As above, but the line runs down the screen from there: a Z bend already passed, it leads back.
+    back: bool = False
 
 
 @dataclass(frozen=True)
@@ -753,7 +756,8 @@ def _fit_leg(points: list[tuple[int, float]], ox: int, oy: int) -> tuple[float, 
     xs = np.array([p[1] for p in points], dtype=np.float64)
     order = np.argsort(ys)
     ys, xs = ys[order], xs[order]
-    best: tuple[float, float, int, float] | None = None
+    best: tuple[float, float, float] | None = None
+    near: tuple[float, float, float] | None = None  # The best one that passes close to the feet.
     n = len(ys)
     step = max(1, n // 40)
     for i in range(0, n, step):
@@ -769,9 +773,11 @@ def _fit_leg(points: list[tuple[int, float]], ox: int, oy: int) -> tuple[float, 
             cnt = int(np.count_nonzero(inl))
             if cnt < LEG_MIN_INLIER_ROWS:
                 continue
-            score = cnt - abs(a - float(ox)) / 20.0 + (1000.0 if abs(a - float(ox)) <= LEG_NEAR_PX else 0.0)
-            if best is None or score > best[3]:
-                best = (a, b, cnt, score)
+            score = cnt - abs(a - float(ox)) / 20.0
+            if best is None or score > best[2]:
+                best = (a, b, score)
+            if abs(a - float(ox)) <= LEG_NEAR_PX and (near is None or score > near[2]):
+                near = (a, b, score)
     if best is None:
         # All points on one row band (or a single short leg): a vertical leg straight through them.
         a = float(np.median(xs))
@@ -779,7 +785,15 @@ def _fit_leg(points: list[tuple[int, float]], ox: int, oy: int) -> tuple[float, 
         if cnt < LEG_MIN_INLIER_ROWS:
             return None
         return (a, 0.0, cnt)
-    a, b, _, _ = best
+    if near is not None and near != best:
+        on_best = np.abs(xs - (best[0] + best[1] * ys)) <= LEG_TRACK_TOL_PX
+        if np.any(on_best & (np.abs(xs - (near[0] + near[1] * ys)) <= LEG_INLIER_PX)):
+            # Only leaning over from that longer leg to the feet: a near one has to show rows of its own.
+            own = _fit_leg([(int(y) + oy, float(x)) for y, x in zip(ys[~on_best], xs[~on_best])], ox, oy)
+            if own is not None and abs(own[0] - ox) <= LEG_NEAR_PX:
+                return own
+            near = None
+    a, b, _ = near or best
     for _ in range(2):  # Least-squares refine on the inliers.
         inl = np.abs(xs - (a + b * ys)) <= LEG_INLIER_PX
         if int(np.count_nonzero(inl)) < LEG_MIN_INLIER_ROWS or np.ptp(ys[inl]) < 10.0:
@@ -882,8 +896,17 @@ def _observe_line_route(
     if jog_row is not None:
         # The leg fitted runs on past a Z bend a tile aside; the player's own leg is the one up to the bend.
         own = _fit_leg([p for p in points if p[0] > jog_row + JOG_ONWARD_TOL_PX], ox, oy)
+        beside = a + (GRID_STEP_X if a < ox else -GRID_STEP_X)
         if own is not None and abs(own[0] - ox) < abs(a - ox):
             a, b, leg_rows = own
+        elif own is None and abs(beside - ox) < abs(a - ox) and _open_share(
+            (visible > 0) | (soil > 0),
+            sprite,
+            (jog_row + 0.3 * GRID_STEP_Y, oy - 0.3 * GRID_STEP_Y),
+            (beside - 0.4 * GRID_STEP_X, beside + 0.4 * GRID_STEP_X),
+        ) >= END_CAP_SOIL_MIN_RATIO:
+            a = beside  # The sprite hides its line, not the road beside it.
+    a = _leg_past_bend(visible, soil, sprite, points, (a, b), ox, oy, sy0)
 
     def leg_x(y: float) -> float:
         return a + b * (y - oy)
@@ -1225,7 +1248,9 @@ def _find_branches(visible, leg_x, oy: int, sx0: int, sx1: int, sy0: int, sy1: i
                 if len(band) >= BRANCH_MIN_ROWS:
                     ys = [r[0] for r in band]
                     br = LineBranch(side, float(np.mean(ys)) - float(oy), max(r[1] for r in band))
-                    br = LineBranch(br.side, br.dy, br.reach_px, _goes_on_up(visible, leg_x, oy, br))
+                    br = LineBranch(
+                        br.side, br.dy, br.reach_px, _runs_on(visible, leg_x, oy, br, -1), _runs_on(visible, leg_x, oy, br, 1)
+                    )
                     # A narrow piece beside the sprite with no leg going on from it: a task tile's pale edge at
                     # night, say, not a stretch of line.
                     if br.jog or sum(1 for r in band if r[2]) >= BRANCH_MIN_ROWS:
@@ -1235,8 +1260,8 @@ def _find_branches(visible, leg_x, oy: int, sx0: int, sx1: int, sy0: int, sy1: i
     return tuple(sorted(out, key=lambda br: (br.side, br.dy)))
 
 
-def _goes_on_up(visible: Frame, leg_x, oy: int, br: LineBranch) -> bool:
-    """The line runs on up the screen from the far end of a one-tile sideways stretch (a Z bend)."""
+def _runs_on(visible: Frame, leg_x, oy: int, br: LineBranch, direction: int) -> bool:
+    """The line runs on up (`-1`) or down (`+1`) the screen from the far end of a one-tile sideways stretch."""
     if br.reach_px > JOG_MAX_REACH_PX:
         return False
     y_br = int(round(oy + br.dy))
@@ -1244,8 +1269,8 @@ def _goes_on_up(visible: Frame, leg_x, oy: int, br: LineBranch) -> bool:
     x_far = x_leg + (br.reach_px if br.side == "east" else -br.reach_px)
     hits = 0
     # Past the stretch's own rows (it is the line's width tall), over the next tile.
-    for y in range(y_br - JOG_ONWARD_TOL_PX, max(92, y_br - GRID_STEP_Y), -1):
-        if any(
+    for y in range(y_br + direction * JOG_ONWARD_TOL_PX, y_br + direction * GRID_STEP_Y, direction):
+        if 92 < y < visible.shape[0] and any(
             r1 - r0 <= LINE_RUN_MAX_W and r0 - JOG_ONWARD_TOL_PX <= x_far <= r1 - 1 + JOG_ONWARD_TOL_PX
             for r0, r1 in _row_runs(visible[y], 0)
         ):
@@ -1276,8 +1301,8 @@ def _jog_row_below(
         return None
     side = "east" if a > ox else "west"
     for br in _find_branches(visible, None, oy, sx0, sx1, sy0, sy1):
-        if br.side != side or br.reach_px > JOG_MAX_REACH_PX:
-            continue
+        if br.side != side or br.reach_px > JOG_MAX_REACH_PX or br.dy > 0.5 * GRID_STEP_Y:
+            continue  # With the bend behind, the leg past it is the player's own.
         y_br = oy + br.dy
         if abs(abs(a + b * br.dy - ox) - br.reach_px) > JOG_ONWARD_TOL_PX:
             continue  # The stretch does not end at the fitted leg.
@@ -1285,3 +1310,64 @@ def _jog_row_below(
         if below < LEG_MIN_INLIER_ROWS // 2:
             return int(round(y_br))
     return None
+
+
+def _open_share(mask: MaskBool, sprite: MaskBool, rows: tuple[float, float], cols: tuple[float, float]) -> float:
+    """Share of `mask` among the pixels of a box that the sprite does not hide."""
+    y0, y1, x0, x1 = (max(0, int(v)) for v in (*rows, *sorted(cols)))
+    seen = ~sprite[y0:y1, x0:x1]
+    return float(np.count_nonzero(mask[y0:y1, x0:x1] & seen)) / float(max(1, np.count_nonzero(seen)))
+
+
+def _leg_past_bend(
+    visible: Frame,
+    soil: Frame,
+    sprite: MaskBool,
+    points: list[tuple[int, float]],
+    fit: tuple[float, float],
+    ox: int,
+    oy: int,
+    sy0: int,
+) -> float:
+    """Where the leg passes the feet: the one fitted, or the player's own if that is the one before a Z bend passed.
+
+    Right past the bend the sprite hides most of a short next leg, and the one left behind, a tile aside, shows over
+    more rows: it wins the fit and reads as the player standing a tile off the line. It is that one when it ends at the
+    feet or behind them, a stretch of line leads from there to the player's column and no further, and the road (its
+    soil shows beside the sprite) goes on up from there.
+    """
+    a, b = fit
+    side = 1.0 if a < ox else -1.0  # From that leg toward the player's column.
+    if abs(a + side * GRID_STEP_X - ox) >= abs(a - ox):
+        return a
+
+    def leg_x(y: float) -> float:
+        return a + b * (y - oy)
+
+    def share(mask: MaskBool, y0: float, y1: float, dx0: float, dx1: float) -> float:
+        """`_open_share` of a box whose columns count from that leg toward the player's."""
+        x = leg_x(0.5 * (y0 + y1))
+        return _open_share(mask, sprite, (y0, y1), (x + side * dx0, x + side * dx1))
+
+    line = visible > 0
+    end: int | None = None
+    for y in range(min(line.shape[0] - 1, oy + 2 * GRID_STEP_Y), 92, -1):
+        x = leg_x(y)
+        if line[y, max(0, int(x - LEG_TRACK_TOL_PX)) : max(0, int(x + LEG_TRACK_TOL_PX) + 1)].any():
+            end = y
+        elif end is not None and end - y > LEG_MAX_GAP_ROWS:
+            break
+    if end is None or end < oy - 0.5 * GRID_STEP_Y:
+        return a
+    across = end + 3, end + 13
+    if (
+        share(line, *across, LEG_TRACK_TOL_PX, GRID_STEP_X - LEG_TRACK_TOL_PX) < BEND_ACROSS_MIN_RATIO
+        or share(line, *across, 1.3 * GRID_STEP_X, 1.8 * GRID_STEP_X) >= BEND_ACROSS_MIN_RATIO  # A corner.
+        or share(line | (soil > 0), end - 1.3 * GRID_STEP_Y, end - 0.5 * GRID_STEP_Y, 0.6 * GRID_STEP_X, 1.4 * GRID_STEP_X)
+        < END_CAP_SOIL_MIN_RATIO
+    ):
+        return a
+    own = a + side * GRID_STEP_X
+    # It runs beside the one left behind: what shows above the head tells where, too short to tell its angle.
+    seen = [x - b * (y - oy) for y, x in points if y < sy0 and abs(x - b * (y - oy) - own) <= 0.5 * GRID_STEP_X]
+    return float(np.median(seen)) if len(seen) >= LEG_MIN_INLIER_ROWS else own

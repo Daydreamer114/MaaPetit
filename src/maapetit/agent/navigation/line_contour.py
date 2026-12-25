@@ -1219,8 +1219,12 @@ def smooth_white_line_turnaround(
     camera_move_fn: Callable[..., object] | None = None,
     turn_sign: int = 1,
     px_per_deg: float | None = None,
+    restore_pitch: bool = True,
 ) -> bool:
-    """Smoothly rotate ~180° until the reverse white line locks straight ahead."""
+    """Smoothly rotate ~180° until the reverse white line locks straight ahead.
+
+    `restore_pitch=False`: leave the camera pitch alone (a route walked with a low camera).
+    """
     move_fn = _nav_ctrl.relative_camera if camera_move_fn is None else camera_move_fn
     sign = 1 if turn_sign >= 0 else -1
     if px_per_deg is not None and float(px_per_deg) > 0.0:
@@ -1251,7 +1255,9 @@ def smooth_white_line_turnaround(
             and plan.reach_px >= _TURNAROUND_LOCK_REACH_PX
             and abs(plan.bearing_deg) <= _TURNAROUND_LOCK_BEARING_DEG
         ):
-            pitch_to_top_down(runtime, adapter, steps=2, dy_step=160, camera_move_fn=move_fn)
+            if restore_pitch:
+                pitch_to_top_down(runtime, adapter, steps=2, dy_step=160, camera_move_fn=move_fn)
             return True
-    pitch_to_top_down(runtime, adapter, steps=2, dy_step=160, camera_move_fn=move_fn)
+    if restore_pitch:
+        pitch_to_top_down(runtime, adapter, steps=2, dy_step=160, camera_move_fn=move_fn)
     return not runtime.stopped

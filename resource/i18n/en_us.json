@@ -663,6 +663,8 @@
   "option.TreeChopping_AutoPickup.description": "Enabled by default. Turn this off to skip individual pickups. After chopping, use Planet Construction to collect the drops in bulk.",
   "option.TreeChopping_PickupOnMove.label": "Pick Up Along the Way",
   "option.TreeChopping_PickupOnMove.description": "Hold the interact key when the plain Pick Up prompt appears along the route. Skips snowballs, harvesting and chests. Off by default.",
+  "option.TreeChopping_PickupReturn.label": "Go Back for Drops After Chopping",
+  "option.TreeChopping_PickupReturn.description": "At the end of the route, walks back along the white line in the same walking mode and holds the interact key whenever a step ends at the plain Pick Up prompt. Finishes at the other end of the line. No step limit, and it also works with Auto Pickup off. Off by default.",
   "option.TreeChopping_AutoEat.description": "Checks Strength while walking and before swinging the axe; presses Z to eat quick-slot food at 0 Strength or on low-Strength prompts, and stops safely when out of food.",
   "task.shop_bulk_buy.label": "Shop Bulk Buy Ingredients",
   "task.shop_bulk_buy.description": "Start after opening the grocery shop page in-game; automatically locates Meat, Egg, and Milk cards, drags quantity to max (10), confirms purchase, and dismisses the reward overlay.",

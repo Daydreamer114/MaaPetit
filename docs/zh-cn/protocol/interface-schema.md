@@ -419,6 +419,7 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 | `TreeChopping_AutoPickup` | 自动拾取 | switch | Yes | `Yes`, `No` |
 | `TreeChopping_PickupOnMove` | 随手拾取 | switch | No | `Yes`, `No` |
 | `TreeChopping_AutoEat` | 力气为 0 时自动吃食物 | switch | Yes | `Yes`, `No` |
+| `TreeChopping_PickupReturn` | 完成砍树后，回头拾取掉落物 | switch | No | `Yes`, `No` |
 | `TreeChopping_BlindSide` | 首列砍树方向 | select | right | `right`, `left` |
 | `TreeChopping_BlindLayout` | 树阵与路线 | input | — | `rows`, `columns`, `spacing`, `across`, `bridge` |
 | `TreeChopping_BlindTiming` | 按键时长（毫秒） | input | — | `up_ms`, `down_ms`, `side_ms`, `turn_ms`, `pickup_ms` |

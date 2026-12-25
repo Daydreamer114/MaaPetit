@@ -36,6 +36,14 @@ def _sight(tiles=(), right=("edge", 1276.0, None, None), left=("edge", 4.0, None
     return sv.SideSight(road, [sv.SideTile(float(x), 383.0, 85, "full", 1) for x in tiles], 20.0)
 
 
+def _bare_route() -> side._SideRoute:
+    """A route that skipped its constructor, on its way out: each test fills in what it needs."""
+    route = object.__new__(side._SideRoute)
+    route.back = side.tc.PickupReturn(None, None, None, enabled=False)  # type: ignore[arg-type]
+    route.back_at_end = False
+    return route
+
+
 class SideVisionTests(unittest.TestCase):
     def test_road_and_tiles_by_day_and_night(self) -> None:
         for lighting in ("day", "night"):
@@ -198,7 +206,7 @@ class NoStepLimitTests(unittest.TestCase):
     """A route has no step limit; only a long run of steps without chopping stops it as stuck."""
 
     def _route(self, chop_every: int | None, **options: int) -> side._SideRoute:
-        route = object.__new__(side._SideRoute)
+        route = _bare_route()
         route.logs = []
         route.runtime = SimpleNamespace(stopped=False, log=route.logs.append)
         route.opt = side.SideRouteOptions(**options)
@@ -247,7 +255,7 @@ class StepOntoTileTests(unittest.TestCase):
     def _route(self, offs: list[float]) -> tuple[side._SideRoute, list[tuple[str, float]], list[str]]:
         it = iter(offs)
         keys: list[tuple[str, float]] = []
-        route = object.__new__(side._SideRoute)
+        route = _bare_route()
 
         def hold(key: str, seconds: float) -> float:
             keys.append((key, seconds))
@@ -445,7 +453,7 @@ if __name__ == "__main__":
 
 def _decider(track: sv.LegTrack, sight: sv.SideSight) -> tuple[side._SideRoute, list[float]]:
     """A route that only decides: walks are recorded, nothing is pressed."""
-    route = object.__new__(side._SideRoute)
+    route = _bare_route()
     walks: list[float] = []
     route.ahead = track.ahead
     route.track = track
@@ -502,6 +510,52 @@ class CornerSeenOnceTests(unittest.TestCase):
         route.end_waits = 2
         route.decide()  # Walks on: not a wait at the end.
         self.assertEqual(route.end_waits, 0)
+
+
+class EndJustPassedTests(unittest.TestCase):
+    """Close to the last tree the road's end shows only once or twice before the character hides it."""
+
+    def _decide(self, end: sv.EndRec, ahead: str) -> tuple[str, list[float]]:
+        tr = sv.LegTrack(+1)
+        tr.s = 500.0
+        tr.ends.append(end)
+        route, walks = _decider(tr, _sight(right=(ahead, None, None, None)))
+        try:
+            route.decide()
+        except side._Stop as stop:
+            return stop.reason, walks
+        return "walks on", walks
+
+    def test_nothing_ahead_just_past_an_end_seen_once_is_the_route_end(self) -> None:
+        self.assertEqual(self._decide(sv.EndRec(380.0, "stop"), "none"), ("route_end", []))
+
+    def test_an_end_further_back_or_ruled_out_or_a_covered_road_is_not(self) -> None:
+        for end, ahead in (
+            (sv.EndRec(250.0, "stop"), "none"),
+            (sv.EndRec(380.0, "stop", passes=2), "none"),  # The road was seen running on past it.
+            (sv.EndRec(380.0, "stop"), "hidden"),
+        ):
+            with self.subTest(end=end, ahead=ahead):
+                self.assertEqual(self._decide(end, ahead), ("walks on", [side.CREEP_PX]))
+
+
+class CornerOvershotTests(unittest.TestCase):
+    def test_a_corner_overshot_at_every_step_is_turned_at_in_the_end(self) -> None:
+        tr = sv.LegTrack(+1)
+        tr.s = 470.0
+        tr.ends.append(sv.EndRec(505.0, "up", seen=3))
+        route, walks = _decider(tr, _sight())
+
+        def walk(px: float) -> None:
+            walks.append(px)
+            tr.s = 505.0 + math.copysign(35.0, px)  # The shortest step is longer than the gap.
+
+        route.walk = walk
+        route.turn = lambda corner: "转弯"
+        for _ in range(side.CORNER_LOOKS):
+            self.assertNotEqual(route.decide(), "转弯")
+        self.assertEqual(route.decide(), "转弯")
+        self.assertEqual(len(walks), side.CORNER_LOOKS)
 
 
 class _PauseAdapter:
@@ -608,7 +662,7 @@ class PausedPressTests(unittest.TestCase):
 
 class MeasuredTravelTests(unittest.TestCase):
     def test_no_tile_count_follows_measured_travel(self) -> None:
-        route = object.__new__(side._SideRoute)
+        route = _bare_route()
         route.track = sv.LegTrack(+1)
         route.no_tile_px = 0.0
         route.walk_mark = (None, 0.0)
@@ -623,7 +677,7 @@ class MeasuredTravelTests(unittest.TestCase):
         self.assertEqual(route.no_tile_px, 190.0)
 
     def test_walking_speed_calibration_stays_in_range(self) -> None:
-        route = object.__new__(side._SideRoute)
+        route = _bare_route()
         route.ahead = 1
         route.track = sv.LegTrack(+1)
         route.track.moved(1500.0)
@@ -698,7 +752,7 @@ class LongStraightLegTests(unittest.TestCase):
         blocked: bool = False,
         max_steps_without_tree: int = side.tc.DEFAULT_MAX_STEPS_WITHOUT_TREE,
     ) -> tuple[side._SideRoute, list[float], list[str]]:
-        route = object.__new__(side._SideRoute)
+        route = _bare_route()
         logs: list[str] = []
         pos = [0.0]
         chopped_us: list[float] = []
@@ -842,7 +896,7 @@ class ReconnectStateResetTests(unittest.TestCase):
     """Network recovery replaces `track` and must clear turn-verification state so stale turns never roll back."""
 
     def test_network_recovered_clears_pending_turn_and_never_rolls_back_camera_or_track(self) -> None:
-        route = object.__new__(side._SideRoute)
+        route = _bare_route()
         logs: list[str] = []
         quarter_turns: list[int] = []
         aligned: list[int] = []
@@ -928,7 +982,7 @@ class ReconnectStateResetTests(unittest.TestCase):
     def test_network_recovered_breaks_vo_before_align_yaw_so_new_track_has_no_bogus_shift(self) -> None:
         pre_frame = _side_frame("day")
         post_frame = np.roll(pre_frame, -40, axis=1)  # Shifted ground relative to pre-disconnect frame.
-        route = object.__new__(side._SideRoute)
+        route = _bare_route()
         route.runtime = SimpleNamespace(  # type: ignore[assignment]
             stopped=False,
             log=lambda text, detail=False: None,

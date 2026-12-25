@@ -304,6 +304,11 @@ def test_blind_task_defaults_match_runtime():
     assert params['pickup_on_move'] is BlindLayout.parse({}).pickup_on_move is False
     assert {c['name']: c['pipeline_override']['MaaPetit_TreeChopping']['custom_action_param']
             for c in on_move['cases']} == {'Yes': {'pickup_on_move': True}, 'No': {'pickup_on_move': False}}
+    go_back = options['TreeChopping_PickupReturn']
+    assert go_back['type'] == 'switch' and go_back['default_case'] == 'No'
+    assert params['pickup_return'] is False
+    assert {c['name']: c['pipeline_override']['MaaPetit_TreeChopping']['custom_action_param']
+            for c in go_back['cases']} == {'Yes': {'pickup_return': True}, 'No': {'pickup_return': False}}
     assert not {'TreeChopping_BlindEntry', 'TreeChopping_BlindTaps', 'TreeChopping_BlindAutoEat'}.intersection(options)
     for case in options['TreeChopping_Route']['cases']:
         children = set(case['option'])
@@ -311,6 +316,9 @@ def test_blind_task_defaults_match_runtime():
         assert ('TreeChopping_AutoPickup' in children) == (case['name'] in ('line', 'low_angle_backward', 'blind'))
         assert ('TreeChopping_ChopHold' in children) == (case['name'] in ('line', 'low_angle_backward'))
         assert ('TreeChopping_BlindChopHold' in children) == (case['name'] == 'blind')
+        # Only a white line can be walked back: the last option there, absent on the blind and the map route.
+        assert ('TreeChopping_PickupReturn' in children) == (case['name'] in ('line', 'low_angle_backward'))
+        assert case['option'][-1] == 'TreeChopping_PickupReturn' or 'TreeChopping_PickupReturn' not in children
     assert options['TreeChopping_BlindChopHold']['inputs'][0]['default'] == '1.5'
     assert options['TreeChopping_BlindChopHold']['pipeline_override']['MaaPetit_TreeChopping']['custom_action_param'] == {'blind_chop_hold_s': '{seconds}'}
     for name, option in options.items():
