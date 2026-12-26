@@ -49,6 +49,16 @@ Select **Add Task → Experimental Tasks → Custom Movement** and expand the ta
 
 The task replays the configured movement and wait keys in order without screen recognition or game interaction, like a key macro. It is useful for fixed key sequences between other tasks. Like other queued tasks, it automatically pauses Resident Assist while running and resumes it afterward.
 
+## Neighbor Chat Loop
+
+Select **Add Task → Experimental Tasks → Neighbor Chat Loop** to work through tasks that count total chats, such as the 250-chat task in Loomix Footprints and the 150-chat task in 友邻历程 (Neighbor journey).
+
+Stand in front of a Neighbor and start once the `F` prompt appears. The task keeps tapping `F` to open and advance the dialogue. When choices appear, it looks for 有点事找你 first, then for a choice containing 聊, and otherwise clicks the bottom choice.
+
+**Number of Chats** accepts 1 to 250 and defaults to 150. Each click on 有点事找你 counts as one chat. Once the count is reached, the task leaves the dialogue the next time that choice appears, then ends.
+
+The task does not walk or switch Neighbors. Stay at the computer while it runs, because another Neighbor passing by can disrupt the dialogue. It currently supports only Simplified Chinese game text and a 16:9 picture, and the in-game interact key must stay at the default `F`. To find a specific Neighbor on the map, use **Auto-Chat with Neighbor** instead.
+
 ## Adding Tasks & Special Actions
 
 Click **Add Task** on the bottom bar to append tasks from four feature groups (**Daily Claims**, **Game Control**, **Fishing, Cooking & Chopping**, and **Experimental Tasks**) or **Special Tasks**:

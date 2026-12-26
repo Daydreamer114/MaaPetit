@@ -183,6 +183,7 @@
     "tasks/Navigation.json",
     "tasks/Presets.json",
     "tasks/AutoRecovery.json",
+    "tasks/NeighborChatLoop.json",
     "tasks/CustomMovement.json"
   ],
   "task": []

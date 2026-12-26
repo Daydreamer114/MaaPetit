@@ -137,7 +137,8 @@ Hidden/developer tasks exist for developer testing and manual UI snapshot calibr
 14. `tasks/Navigation.json`
 15. `tasks/Presets.json`
 16. `tasks/AutoRecovery.json`
-17. `tasks/CustomMovement.json`
+17. `tasks/NeighborChatLoop.json`
+18. `tasks/CustomMovement.json`
 
 ## Presets Reference (`tasks/Presets.json`)
 
@@ -174,6 +175,7 @@ Hidden/developer tasks exist for developer testing and manual UI snapshot calibr
 | `inspect_daily_ui` | `tasks/Fishing.json` | `MaaPetit_InspectUI` | `developer` (hidden) | `false` | `Inspect_Tag` |
 | `auto_recovery` | `tasks/AutoRecovery.json` | `MaaPetit_AutoRecovery` | `experimental` | `false` | `AutoRecovery_UseStarCode` (off by default) enables `AutoRecovery_StarCode` on Windows; `AutoRecovery_CustomMovement` switch with an ordered list of steps in `AutoRecovery_Movements` |
 | `custom_movement` | `tasks/CustomMovement.json` | `MaaPetit_CustomMovement` | `experimental` | `false` | `CustomMovement_Movements` with an ordered list of movement or wait steps |
+| `neighbor_chat_loop` | `tasks/NeighborChatLoop.json` | `MaaPetit_NeighborChatLoop` | `experimental` | `false` | `NeighborChatLoop_ChatCount`, 1 to 250 chats, 150 by default |
 | `daily_routine` | `tasks/Daily.json` | `MaaPetit_DailyRoutine` | `daily` (dev placeholder) | `false` | `Daily_Modules`, `Daily_T1_Modules`, `Daily_T2_Modules`, `Daily_BuyStarAnchors`, `Daily_CropMarketMinRatio`, `Daily_StarExpressMaxOrders`, `Daily_ReturnHome`, `Daily_SkipCompletedToday`, `Daily_LittleCornerBrowseCount`, `Daily_DeleteReadMail`, `GameKey_Phone`, `GameKey_Map`, `GameKey_Backpack`, `GameKey_Interact` |
 | `crop_market_check` | `tasks/Daily.json` | `MaaPetit_CropMarket` | `daily` (dev placeholder) | `false` | `Daily_CropMarketMinRatio`, `GameKey_Map`, `GameKey_Interact` |
 | `galactic_bazaar_daily` | `tasks/Daily.json` | `MaaPetit_GalacticBazaar` | `daily` (dev placeholder) | `false` | `GameKey_Map`, `GameKey_Phone` |
@@ -469,3 +471,7 @@ These 10 options belong to the `[daily]` placeholder tasks (`daily_routine`, `cr
 | Key | Label | Type | Default case | Cases or inputs |
 | --- | --- | --- | --- | --- |
 | `CustomMovement_Movements` | Movement Steps | input | — | `steps` |
+
+| Key | Label | Type | Default case | Cases or inputs |
+| --- | --- | --- | --- | --- |
+| `NeighborChatLoop_ChatCount` | Number of Chats | input | — | `chat_count` |

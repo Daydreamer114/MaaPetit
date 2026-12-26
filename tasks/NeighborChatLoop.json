@@ -1,0 +1,36 @@
+{
+  "task": [
+    {
+      "name": "neighbor_chat_loop",
+      "label": "$task.neighbor_chat_loop.label",
+      "description": "$task.neighbor_chat_loop.description",
+      "group": ["experimental"],
+      "default_check": false,
+      "entry": "MaaPetit_NeighborChatLoop",
+      "controller": ["petit_windows", "petit_linux_gamescope", "petit_linux_portal"],
+      "option": ["NeighborChatLoop_ChatCount"]
+    }
+  ],
+  "option": {
+    "NeighborChatLoop_ChatCount": {
+      "type": "input",
+      "label": "$option.NeighborChatLoop_ChatCount.label",
+      "description": "$option.NeighborChatLoop_ChatCount.description",
+      "min_filled": 1,
+      "min_filled_msg": "$option.NeighborChatLoop_ChatCount.input.chat_count.pattern_msg",
+      "inputs": [
+        {
+          "name": "chat_count",
+          "label": "$option.NeighborChatLoop_ChatCount.input.chat_count.label",
+          "default": "150",
+          "pipeline_type": "int",
+          "verify": "^(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|250)$",
+          "pattern_msg": "$option.NeighborChatLoop_ChatCount.input.chat_count.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_NeighborChatLoop_Ask": {"max_hit": "{chat_count}"}
+      }
+    }
+  }
+}
