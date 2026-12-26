@@ -101,6 +101,12 @@ const ORDINARY: &[BuiltinTask] = &[
         en: "Custom Movement",
     },
     BuiltinTask {
+        key: "neighbor_chat_loop",
+        entry: "MaaPetit_NeighborChatLoop",
+        zh: "刷友邻聊天",
+        en: "Neighbor Chat Loop",
+    },
+    BuiltinTask {
         key: crate::FishingScene::Coast.task_name(),
         entry: crate::FishingScene::Coast.entry(),
         zh: "海岸巡逻自动钓鱼",
