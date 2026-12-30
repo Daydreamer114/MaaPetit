@@ -36,7 +36,7 @@ class _Filling:
     # How many slots share what the kept ones leave of their stack; None when none is kept. The full
     # target was checked for that stack already, so they only have to budget for this round.
     sharing: int | None = None
-    pending: set[int] = field(default_factory=set)  # slots still to be filled on a change of ingredients
+    pending: set[int] = field(default_factory=set)  # slots still to come that may be emptied together with another one
 
 
 class ChosenSlots:
@@ -58,10 +58,15 @@ class ChosenSlots:
             same = [other for other in self.plans if other is not plan and other.choice.name == plan.choice.name]
             plan.shared = bool(same)  # one stack may feed two slots: refill through the list
             plan.apart = tuple(other.choice.index for other in same if other.choice.part != plan.choice.part)
-            plan.alone = refill.alone(plan.choice.index, plan.choice.name, goes_in)
+            together = {plan.choice.index}
+            if refill.stays_in_several(starred=plan.choice.require_stars):
+                together |= {other.choice.index for other in same if other.choice.part == plan.choice.part}
+            plan.alone = refill.alone(together, plan.choice.name, goes_in)
+            plan.share = len(together) if plan.alone else 1
             before = next((slot for slot in cook.order.held if slot.alone and slot.choice == plan.choice), None)
             if before is not None and plan.alone:
-                plan.stack, plan.left, plan.stock = before.stack, before.left, before.left
+                plan.stack, plan.stock = before.stack, before.left * before.share
+                plan.left = plan.stock // plan.share
         self._run.slots = self.plans
 
     def seen(self, observation: Observation) -> list[SlotSeen]:
@@ -110,13 +115,15 @@ class ChosenSlots:
         filling = _Filling(want, left, plans, {name: shown for name in {plan.choice.name for plan in plans}
                                                if (shown := self._stock.shown(name)) is not None})
         changing = self._order.rotate and first
+        one = all(plan.choice.part == plans[0].choice.part for plan in plans)
+        # The game keeps the ingredient in all of these slots: once they were filled, each is only looked at.
+        settled = one and len(plans) > 1 and any(plan.alone and plan.stack is not None for plan in plans)
         if macros is not None:
-            if all(plan.choice.part == plans[0].choice.part for plan in plans):
+            if one and not settled:
                 self._keep_filled(macros, filling)
-            elif changing:
+            elif settled or changing:
                 filling.order = macros.fill_order(plans, None)
-        if changing:
-            filling.pending = {plan.choice.index for plan in filling.order} - filling.kept
+        filling.pending = {plan.choice.index for plan in filling.order if changing or plan.alone} - filling.kept
         return filling
 
     def _keep_filled(self, macros: SlotMacros, filling: _Filling) -> None:
@@ -146,7 +153,7 @@ class ChosenSlots:
             if reading is not None:
                 filling.surveys[first.choice.name] = replace(reading, stacks=tuple(
                     stack for stack in reading.stacks if stack.key == kept.stack))
-        elif not filling.kept and stock is not None and len(plans) > 1:
+        elif not filling.kept and len(plans) > 1:
             filling.order = macros.fill_order(plans, stock)
 
     def _covers(self, stock: Survey, left: int | None) -> bool:
@@ -163,7 +170,7 @@ class ChosenSlots:
         if filling.sharing is not None:
             uses, portions = filling.sharing, filling.want
         need = SlotNeed(filling.want, uses, portions if self._policy.stock_holds_target else None)
-        if plan.shared:
+        if plan.shared and not plan.alone:
             plan.stack = None
         filling.pending.discard(choice.index)
         plan.pending = tuple(filling.pending)

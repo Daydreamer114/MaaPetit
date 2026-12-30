@@ -82,6 +82,17 @@ class PairingTest(unittest.TestCase):
         plan = schedule(slots, stock, least=4, twice={"竹笋"})
         self.assertEqual([(combo.units, combo.portions) for combo in plan], [((shoot, crab2, shoot), 10)])
 
+    def test_fruit_goes_into_two_slots_once_no_two_different_ones_are_left(self):
+        """The game keeps what has no star levels in both slots (``stock.refill``)."""
+        mango, plum, apple = Unit(2, "芒果"), Unit(2, "李子"), Unit(2, "苹果", tier=2)
+        fruit, stock = (mango, plum, apple), {mango: 100, plum: 30, apple: 41}
+        plan = schedule((fruit, fruit), stock, least=2, twice={"芒果", "李子", "苹果"})
+        self.assertEqual([(combo.key, combo.portions) for combo in plan],
+                         [((plum, mango), 30), ((mango, mango), 35), ((apple, apple), 20)])
+        # The easier ones first, also when they go in twice; and a pair that does not round up stays out.
+        self.assertEqual(best((fruit, fruit), {mango: 20, apple: 20}, least=2, twice={"芒果"}).key, (mango, mango))
+        self.assertIsNone(best((fruit, fruit), stock, least=4, twice={"芒果", "李子", "苹果"}))
+
     def test_the_most_portions_come_first_and_none_is_left_without_a_partner(self):
         fish = (self.GRASS, self.TILAPIA, self.SALMON)
         plan = schedule((fish, fish), {self.GRASS: 300, self.TILAPIA: 40, self.SALMON: 280}, least=4)
@@ -181,21 +192,22 @@ class PairingTest(unittest.TestCase):
             slots = rng.choice(((fish, fish), (fish, fish[:cut]), (fish[:cut], fish[cut:])))
             tens = {unit: rng.randrange(4) for unit in fish}
             least = rng.choice((4, 2, 0))
-            pairs = {tuple(sorted(units)) for units in product(*slots)
-                     if units[0] != units[1] and rounding(units[0].price + units[1].price) >= least}
+            for twice in (), {unit.name for unit in fish}:  # none may go in both slots, or all
+                pairs = {tuple(sorted(units)) for units in product(*slots)
+                         if (units[0] != units[1] or twice) and rounding(units[0].price + units[1].price) >= least}
 
-            @cache
-            def most(left):
-                counts = dict(zip(fish, left))
-                return max((rounding(pair[0].price + pair[1].price)
-                            + most(tuple(count - (unit in pair) for unit, count in counts.items()))
-                            for pair in pairs if portions(pair, counts)), default=0)
+                @cache
+                def most(left):
+                    counts = dict(zip(fish, left))
+                    return max((rounding(pair[0].price + pair[1].price)
+                                + most(tuple(count - pair.count(unit) for unit, count in counts.items()))
+                                for pair in pairs if portions(pair, counts)), default=0)
 
-            plan = schedule(slots, {unit: 10 * count for unit, count in tens.items()}, least=least)
-            for unit, count in tens.items():
-                self.assertLessEqual(sum(combo.portions for combo in plan if unit in combo.units), 10 * count)
-            self.assertGreaterEqual(sum(combo.rounding * combo.portions for combo in plan),
-                                    10 * most(tuple(tens.values())), (slots, tens, least))
+                plan = schedule(slots, {unit: 10 * count for unit, count in tens.items()}, least=least, twice=twice)
+                for unit, count in tens.items():
+                    self.assertLessEqual(sum(combo.portions * combo.units.count(unit) for combo in plan), 10 * count)
+                self.assertGreaterEqual(sum(combo.rounding * combo.portions for combo in plan),
+                                        10 * most(tuple(tens.values())), (slots, tens, least, twice))
 
 
 class SelectedDishTest(unittest.TestCase):
@@ -500,6 +512,47 @@ class ValueCookTaskTest(unittest.TestCase):
         self.assertEqual(self.stove.batches, [5, 5])
         self.assertFalse(self.run_task(screen, dish="果香鱼壶"))
         self.assertIn("第 2 格至少要用紫色食材，超出了「食材品质范围」", screen.logs[-1])
+
+    def test_fruit_stays_in_both_slots_until_it_runs_out(self):
+        """馥郁瓜果茶 takes two fruits: 芒果 goes in both once the 李子 are gone, and the game keeps it there."""
+        screen = self.kitchen(("芒果", 0, 0, 99), ("芒果", 0, 0, 99), ("李子", 0, 0, 30))
+        self.assertTrue(self.run_task(screen, dish="馥郁瓜果茶"), screen.logs)
+        self.assertEqual([owned for *_, owned in screen.stacks.values()], [0, 0, 0])
+        self.assertEqual(self.metrics["portions"], 114)
+        # After the 李子 the second slot is filled once, and both once more for the last 4 portions.
+        self.assertEqual([line for line in screen.logs if line.startswith("正在为第")],
+                         ["正在为第 2 格选择「李子」。", *["正在为第 1 格选择「芒果」。", "正在为第 2 格选择「芒果」。"] * 2])
+
+    def test_one_fruit_goes_into_both_slots_whatever_they_hold(self):
+        """Both slots are emptied first: a minus sign may take from either, also what another icon hides."""
+        flower = ("粉月季", 0, 0, 60), ("李子", 0, 0, 80), ("黄向日葵", 0, 0, 17), ("黄向日葵", 0, 0, 4)
+        for dish, stacks, slot, other, portions in (
+                ("馥郁瓜果茶", [("芒果", 0, 0, owned) for owned in (99, 95, 41)], [FISH[2]] * 4, [FISH[2]] * 5, 117),
+                ("和煦花果茶", flower, [FISH[3]] * 3, [FISH[0], *[FISH[2]] * 4], 80),
+                # The first one shows the 李子 under its 芒果 while there are 芒果 in the second one.
+                ("馥郁瓜果茶", [("芒果", 0, 0, 40), ("芒果", 0, 0, 31), ("李子", 0, 0, 0)],
+                 [FISH[0], FISH[0], FISH[2]], [FISH[1]], 35)):
+            with self.subTest(dish):
+                screen = self.kitchen(*stacks, slot=slot, other=other)
+                self.assertTrue(self.run_task(screen, dish=dish), screen.logs)
+                self.assertEqual(self.metrics["portions"], portions)
+                self.assertEqual(sum(owned for *_, owned in screen.stacks.values()), 1)
+
+    def test_a_slot_the_game_gives_another_fruit_is_filled_alone(self):
+        screen = self.kitchen(("芒果", 0, 0, 99), ("苹果", 0, 0, 99))
+        cook, rounds = screen.cook, []
+
+        def changing(batch):
+            cook(batch)
+            rounds.append(batch)
+            if len(rounds) == 3:
+                screen.other[:] = [FISH[1]] * 5
+
+        screen.cook = changing
+        self.assertTrue(self.run_task(screen, dish="馥郁瓜果茶", max_portions=40), screen.logs)
+        self.assertEqual([owned for *_, owned in screen.stacks.values()], [19, 99])
+        self.assertEqual([line for line in screen.logs if line.startswith("正在为第")],
+                         ["正在为第 1 格选择「芒果」。", *["正在为第 2 格选择「芒果」。"] * 2])
 
     def test_only_what_the_task_is_open_to_goes_in(self):
         """果酥烤鱼 takes any fruit and any purple fish, and all of these round up by 0.4. 彩石鳑鲏 lives in

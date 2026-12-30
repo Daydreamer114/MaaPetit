@@ -37,9 +37,15 @@ def test_a_slot_is_left_to_the_game_while_that_takes_what_was_chosen(there, chos
 
 
 def test_a_slot_is_alone_when_no_other_one_takes_the_ingredient():
-    assert refill.alone(0, FISH, [(FISH, "芒果"), ("芒果",)])
-    assert not refill.alone(0, FISH, [(FISH,), ("芒果", FISH)])
-    assert not refill.alone(0, FISH, [])  # nobody knows what the others take
+    assert refill.alone({0}, FISH, [(FISH, "芒果"), ("芒果",)])
+    assert not refill.alone({0}, FISH, [(FISH,), ("芒果", FISH)])
+    assert not refill.alone({0}, FISH, [])  # nobody knows what the others take
+
+
+def test_two_slots_have_an_ingredient_to_themselves_when_it_stays_in_both():
+    assert refill.stays_in_several(starred=False) and not refill.stays_in_several(starred=True)
+    assert refill.alone({0, 1}, "芒果", [("芒果",), ("芒果",), (FISH,)])
+    assert not refill.alone({0, 1}, "芒果", [("芒果",), ("芒果",), (FISH, "芒果")])
 
 
 class Macros:

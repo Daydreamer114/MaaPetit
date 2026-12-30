@@ -2555,6 +2555,21 @@ class RefilledByTheGameTest(unittest.TestCase):
     def test_two_slots_of_a_higher_level_leave_the_lower_one(self):
         self.assertEqual(self.cook((1, 40), (2, 26), other="鲑鱼", portions=13, reserve=Reserve(stars=(2,))), [40, 0])
 
+    def test_one_without_star_levels_stays_in_both_slots(self):
+        """芒果 on the recording of 2026-12-31. Neither slot is touched until too few are left for both."""
+        names, (first, second, plum) = ("芒果", "李子"), [(x, 196) for x in COLUMN_X[:3]]
+        for slot in [plum] * 5, [second] * 5:
+            with self.subTest(slot=slot):
+                kitchen = RefillingKitchen({first: ("芒果", 0, 0, 33), second: ("芒果", 0, 0, 20), plum: ("李子", 0, 0, 99)},
+                                           list(slot), [second] * 5)
+                kitchen.takes = {kitchen.SLOT: names, kitchen.OTHER: names}
+                run = cook_with(KitchenMacros(kitchen), max_portions=0, wait_for_menu=False, slot_names=[names] * 2,
+                                choices=[slot_choice(index, "芒果", names) for index in (0, 1)])
+                self.assertEqual((run.stop_reason, run.portions), ("ingredients_exhausted", 26), kitchen.logs)
+                self.assertEqual(sorted(owned for *_, owned in kitchen.stacks.values()), [0, 1, 99])
+                self.assertEqual([sum(line == f"正在为第 {index} 格选择「芒果」。" for line in kitchen.logs)
+                                  for index in (1, 2)], [2, 2])
+
     def test_a_slot_that_may_draw_on_it_too_keeps_to_one_stack(self):
         """The game may put 鲑鱼 into the second slot as well: then the count of the level says nothing."""
         self.assertEqual(sum(self.cook((1, 13), (1, 11), (1, 19), other="")), 43 - 38)

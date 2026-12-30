@@ -198,7 +198,7 @@ class Ledgers:
         if level is not None and plan.refilled_with is None:
             most = stock.room().get(plan.choice.allowed.pool(level), 0)
             if plan.alone:
-                plan.left = min(refill.lasts(stock.allowed, level), most)
+                plan.left = min(refill.lasts(stock.allowed, level), most) // plan.share
             elif len(filled.given) == 1:  # several piles do not tell which of them it will be
                 given = filled.given[0]
                 if filled.separate is not None:
@@ -234,7 +234,7 @@ class Ledgers:
         source = Refill(owned)
         for plan in full:
             plan.stock, plan.stack = stock.usable, stack.key
-            plan.left = min(room.get(pool, 0), refill.lasts(stock.allowed, stack.key)) if plan.alone else available
+            plan.left = min(room.get(pool, 0), refill.lasts(stock.allowed, stack.key)) // plan.share if plan.alone else available
             ledger.note(plan, [Given(stack, need.units, available)], None if plan.alone else source)
         if len(full) < need.uses:
             budget.keep(part, room, pool, available - need.units * len(full))

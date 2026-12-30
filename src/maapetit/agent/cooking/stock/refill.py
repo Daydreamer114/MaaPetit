@@ -3,6 +3,8 @@ was chosen before (recorded 2026-12-28, some 80 rounds, stack by stack): from th
 stack, and on to the next one when that holds less than a round. Another ingredient goes in only when there is none of this one left,
 and the cooking screen does not show it.
 
+With one ingredient in several slots it depends on whether that has star levels (``stays_in_several``).
+
 So a slot can be left to the game for as long as it takes what was chosen for the slot. Whoever has to know that asks here. When the
 game goes about it in another way some day, it is to be said here and nowhere else.
 """
@@ -37,7 +39,15 @@ def lasts(stacks: Iterable[Stack], chosen: StackKey) -> int:
     return sum(stack.count or 0 for stack in stacks if stack.key == chosen)
 
 
-def alone(index: int, name: str, slots: Sequence[Collection[str]]) -> bool:
-    """Only slot ``index`` is ever filled with ``name``, of all the ``slots`` of the dish by what goes into each. Otherwise nobody can
-    tell how much the others take off its stacks."""
-    return bool(slots) and not any(name in goes_in for at, goes_in in enumerate(slots) if at != index)
+def stays_in_several(*, starred: bool) -> bool:
+    """Whether it puts an ingredient into all the slots again that held it. One without star levels: yes. 芒果 stayed in both slots for
+    more than 300 rounds (recorded 2026-12-31), and only when there were too few for both did the second one get another fruit. Flowers
+    do the same; vegetables were not looked at. A fish may be changed for another one in one of the slots while there is enough of it
+    (#1455: in the third round, with 161 left)."""
+    return not starred
+
+
+def alone(indexes: Collection[int], name: str, slots: Sequence[Collection[str]]) -> bool:
+    """Only the slots ``indexes`` are ever filled with ``name``, of all the ``slots`` of the dish by what goes into each. Otherwise
+    nobody can tell how much the others take off its stacks."""
+    return bool(slots) and not any(name in goes_in for at, goes_in in enumerate(slots) if at not in indexes)

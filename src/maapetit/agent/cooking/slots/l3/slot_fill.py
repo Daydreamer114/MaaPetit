@@ -48,7 +48,9 @@ def take_out(slot: OpenSlot) -> None:
 class _TakeOut(PageVisitor):
     """Takes the units of ``held``, which the slot shows, out through the badges of its stacks. A stack's minus can affect any
     slot that uses it: the slots in ``joint`` are about to be filled too and may give theirs back
-    together with the active one, those in ``protected`` must not lose any.
+    together with the active one, those in ``protected`` must not lose any. When the same ingredient is
+    to go in again, the joint ones are emptied as well: once this slot is full, nobody could tell its
+    units from theirs.
 
     When the slot shows another ingredient (``following``), the units left are that one's, and a badge of ``held`` still there
     counts those of another slot."""
@@ -60,6 +62,7 @@ class _TakeOut(PageVisitor):
         self._slot, self._held = slot, held
         self._pages, self._picker = slot.pages, slot.pages.picker
         self._tab = slot.pages.tab or ALL_TAB
+        self._goes_in_again = held == slot.choice.name
         self._joint: list[Point] = []
         self._protected = list(slot.others)
         self._before = slot.pages.stove.observe()  # the slot as it shows ``held``
@@ -69,7 +72,10 @@ class _TakeOut(PageVisitor):
     def run(self) -> bool:
         """True when the slot is empty, from the page the survey saw a badge on when it did."""
         self._pages.find(self, self._pages.hints.badge(self._held, self._tab))
-        self.emptied = self._look() == 0
+        _, placed = self._slot.read()
+        if placed is None:
+            raise DetectionFailed("读不到槽位里的数量")
+        self.emptied = placed == 0
         return self.emptied
 
     def visit(self, pages: StackReader) -> bool:
@@ -82,8 +88,11 @@ class _TakeOut(PageVisitor):
         raise DetectionFailed("取出槽位里的食材时画面一再过期，没有按旧画面继续点。")
 
     def _shows_another(self, seen: Observation) -> bool:
-        """Whether the slot surely shows another ingredient than ``held`` by now, on two pictures."""
+        """Whether the slot surely shows another ingredient than ``held`` by now, on two pictures (and no
+        joint slot shows ``held`` any more, when that is to go in again)."""
         if self._picker.same_icon(self._before, seen, self._slot.center):
+            return False
+        if self._goes_in_again and any(self._shows_held(other) for other in self._joint):
             return False
         names = set()
         for _ in range(2):
@@ -102,7 +111,7 @@ class _TakeOut(PageVisitor):
         """Units still to come out, when the active slot holds ``placed``."""
         if placed is None:
             raise DetectionFailed("读不到槽位里的数量")
-        if placed == 0:
+        if placed == 0 and not self._goes_in_again:
             return 0  # the next slot has its own picker
         for other in self._joint:
             count = self._pages.slots.units(self._seen, other)
@@ -114,7 +123,7 @@ class _TakeOut(PageVisitor):
     def _click_badges(self) -> _Outcome:
         """Click the badges of ``held``'s stacks on the page in view."""
         mine = self._badges()
-        if self._slot.pending and len(mine) > 1 and not self._joint:
+        if self._slot.pending and (len(mine) > 1 or self._goes_in_again) and not self._joint:
             self._join_pending()
         for minus in mine:
             if (top := self._pages.top(self._seen)) is not None:
@@ -143,12 +152,13 @@ class _TakeOut(PageVisitor):
 
     def _join_pending(self) -> None:
         """Only return units of several slots together when all of them are about to be filled, never
-        those of a kept or unmanaged slot."""
+        those of a kept or unmanaged slot. One that shows another ingredient may hold some of ``held``
+        beneath it: it may lose them, but nothing tells how many they are."""
         centers = self._pages.slots.centers(self._seen)
-        for other in self._slot.others:
-            if self._shows_held(other) and other in centers and centers.index(other) in self._slot.pending:
+        for other in [slot for slot in self._protected if slot in centers and centers.index(slot) in self._slot.pending]:
+            if self._shows_held(other):
                 self._joint.append(other)
-                self._protected.remove(other)
+            self._protected.remove(other)
         self._left = self._units_left(self._left)
 
     def _click_minus(self, minus: Point, mine: list[Point], limit: int) -> _Outcome:

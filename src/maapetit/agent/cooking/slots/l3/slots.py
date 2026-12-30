@@ -317,9 +317,7 @@ class SlotMacros:
     def fill_order(self, plans: Sequence[ChosenSlot], stock: Survey | None) -> Sequence[ChosenSlot]:
         """Release a shared ingredient before dividing it among the slots that still need it."""
         targets = {plan.choice.name for plan in plans}
-        if len(targets) == 1:
-            if stock is None:
-                return plans
+        if len(targets) == 1 and stock is not None:
             usable = plans[0].choice.allowed.of(stock.stacks).levels()
             if len(stock.stacks) == 1 and not any(0 < units < MAX_BATCH * len(plans) for units in usable.values()):
                 return plans

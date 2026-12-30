@@ -3,7 +3,7 @@
 A dish at 完美 sells for the sum of its ingredients' resale prices × 1.2, rounded for each dish. Which
 ingredients go together therefore decides up to 0.4 more or less a dish; ``value_plan`` has the arithmetic.
 The task reads what the bag holds of everything the dish's slots take (each tab of the slot list once),
-then cooks one combination after the other, the best rounding first and never one ingredient in two slots,
+then cooks one combination after the other, the best rounding first and never one fish in two slots,
 until none is left that adds as much as 凑整要求 asks for or the portions are made.
 
 What may be used: the qualities of 食材品质范围 and the star levels of 可用星级, less what 每种食材保留几个
@@ -32,6 +32,7 @@ from maapetit.agent.cooking.dish.l4.cooker import NotCooked
 from maapetit.agent.cooking.dish.l4.endings import NO_PAIR, outcome, stop_text
 from maapetit.agent.cooking.recipe_facts import LISTED, Recipes
 from maapetit.agent.cooking.slots.l3.chosen_slot import SlotChoice
+from maapetit.agent.cooking.stock import refill
 from maapetit.agent.cooking.stock.ledger import Survey
 from maapetit.agent.cooking.stock.units import QUALITIES, QUALITY_NAMES, Stack, StackKey
 from maapetit.agent.cooking.stove.l3.cook import CookOrder, CookRun
@@ -125,7 +126,8 @@ class Pantry:
     def __init__(self, recipes: Recipes, materials: Mapping[str, Material], dish: str, limits: Limits, open_to: Mapping[str, int]):
         self._recipes, self._dish, self.limits = recipes, dish, limits
         self.names = [tuple(dict.fromkeys(names)) for names in recipes.slots.get(dish, ())]
-        self.twice = only_choice(self.names)
+        self.twice = only_choice(self.names) | {name for names in self.names for name in names
+                                                if refill.stays_in_several(starred=name in recipes.starred)}
         self.beyond: dict[int, list[str]] = {}
         tiers = {name: tier for steps in load_tiers().values() for tier in steps for name in tier.names}
         slots: list[tuple[Unit, ...]] = []

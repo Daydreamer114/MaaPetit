@@ -72,17 +72,19 @@ class ChosenSlot:
     first: int = 0  # units it might use when the cook began (``StoveMacros.cook`` with ``rotate``)
     apart: tuple[int, ...] = ()  # other slots that hold the ingredient to other star levels
     # Units it may still take after the rounds cooked from it (less where some have to stay): what its level holds when it is
-    # ``alone``, else what the stack that filled it holds; 0 when the game's own refill would not be the same.
+    # ``alone`` (its part of that, see ``share``), else what the stack that filled it holds; 0 when the game's own refill would
+    # not be the same.
     left: int = 0
     shared: bool = False  # the ingredient is chosen for another slot too
-    alone: bool = False  # no other slot of the dish can draw on the ingredient (``refill.alone``)
+    alone: bool = False  # no slot of the dish but those that ``share`` it can draw on the ingredient (``refill.alone``)
+    share: int = 1  # how many slots the game keeps filled with it, this one included (``refill.stays_in_several``)
     survey: Survey | None = None  # the stacks to fill it from: at least these are there
     read: Covered[Survey] | None = None  # what the list showed when it was read for this slot, for the account
     counted: bool = False  # remaining quantities already include every completed round
     out: bool = False  # the list showed no unit of the ingredient this slot may use (another ingredient could)
     source: Refill | None = None  # that stack, shared with the other slots it feeds
     drawn_from: int | None = None  # its units before the last round
-    pending: tuple[int, ...] = ()  # other slots still to be filled on a change of ingredients
+    pending: tuple[int, ...] = ()  # other slots still to come in this round: emptying this one may empty them too
     told: bool = False  # the log says already why it is filled every round
 
     @property
